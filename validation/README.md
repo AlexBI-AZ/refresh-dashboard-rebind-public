@@ -196,6 +196,8 @@ To add a report: copy `example.config.json` to `reports\<name>.config.json`,
 set `workspaceName` and `reportName`, and rewrite the DAX queries for that model (the
 table, date column and measure names are model-specific). Run `-Report <name>
 -SkipRefresh` until the pre-check shows no errors.
+Section 9 of the Russian user manual (`docs\manual\`) walks through the same steps
+with copy-ready examples and a prompt for an AI assistant.
 
 Each check has:
 

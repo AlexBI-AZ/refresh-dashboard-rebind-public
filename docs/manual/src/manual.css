@@ -170,6 +170,8 @@ table.t { border-collapse: collapse; width: 100%; font-size: 14.5px; font-varian
   .shot { break-inside: avoid; }
   .t thead { display: table-header-group; }
   .tw { overflow: visible; }
+  pre.code { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  .keep { break-inside: avoid; }
   .shot-wrap, .badge, .legend .num, .tag, .t th, .warn, .ok, .info, .fbox, code, .console {
     -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   details > summary::marker { content: ""; }
