@@ -398,4 +398,60 @@ $failure = ""; try { Get-RefreshFlowAccessToken -Context $delegated | Out-Null }
 Assert ($failure -match "Power Automate token could not be obtained \(delegated sign-in\)" -and $failure -match "AADSTS65001" -and $failure -notmatch "SECRETVALUE") "A failed flow sign-in explains itself and hides token-shaped text"
 Remove-Item Function:\Invoke-RestMethod, Function:\Get-MsalToken, Function:\New-PowerBiClientAssertion, Function:\New-MsalClientApplication
 
+# One version everywhere: the pill, the newest changelog entry and the README line agree,
+# and the changelog runs strictly downwards with a date on every entry.
+$pillMatches = [regex]::Matches($html, 'class="version-pill"[^>]*>v(\d+\.\d+\.\d+)<')
+Assert ($pillMatches.Count -eq 1) "Exactly one version pill"
+$pillVersion = [version]$pillMatches[0].Groups[1].Value
+$versionStart = $html.IndexOf('id="modalVersion"')
+$versionEnd = $html.IndexOf('id="modalHelp"')
+Assert ($versionStart -ge 0 -and $versionEnd -gt $versionStart) "The versions window is found before the help"
+$versionBlock = $html.Substring($versionStart, $versionEnd - $versionStart)
+$entryMatches = [regex]::Matches($versionBlock, '<span class="ver">v(\d+\.\d+\.\d+)</span><span class="date">([^<]*)</span>')
+Assert ($entryMatches.Count -ge 1) "The changelog has entries"
+Assert ($entryMatches.Count -eq ([regex]::Matches($versionBlock, '<span class="ver">')).Count) "Every changelog version has a date span right after it"
+Assert ([version]$entryMatches[0].Groups[1].Value -eq $pillVersion) "The newest changelog entry matches the pill"
+for ($i = 0; $i -lt $entryMatches.Count; $i++) {
+    Assert (-not [string]::IsNullOrWhiteSpace($entryMatches[$i].Groups[2].Value)) "Changelog entry $($entryMatches[$i].Groups[1].Value) has a date"
+    if ($i -gt 0) { Assert ([version]$entryMatches[$i - 1].Groups[1].Value -gt [version]$entryMatches[$i].Groups[1].Value) "The changelog runs strictly downwards at $($entryMatches[$i].Groups[1].Value)" }
+}
+$readmeText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "README.md"), [System.Text.Encoding]::UTF8)
+$readmeVersions = [regex]::Matches($readmeText, '(?m)^\*\*[^*\r\n]+:\*\* v(\d+\.\d+\.\d+)\.\s*$')
+Assert ($readmeVersions.Count -eq 1 -and [version]$readmeVersions[0].Groups[1].Value -eq $pillVersion) "README names the same version as the pill"
+Assert ($html -notmatch 'class="sidebar-foot">\s*<span') "The sidebar footer shows only the version pill"
+
+# The help names only files and texts that exist. Paths in <code> must exist on disk or,
+# for run-time files, occur in the sources; every quoted text must occur in the sources.
+$helpStart = $versionEnd
+$helpEnd = $html.IndexOf('<!-- New Profile Modal -->')
+Assert ($helpEnd -gt $helpStart) "The help block is found"
+$helpBlock = $html.Substring($helpStart, $helpEnd - $helpStart).Replace('&lt;', '<').Replace('&gt;', '>').Replace('&amp;', '&')
+$sourceSet = $html.Remove($versionStart, $helpEnd - $versionStart)
+foreach ($sourceFile in @("server.ps1", "setup.ps1", "refresh-email.ps1")) { $sourceSet += [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot $sourceFile), [System.Text.Encoding]::UTF8) }
+foreach ($sourceFile in @(Get-ChildItem (Join-Path $PSScriptRoot "runtime") -Filter *.ps1) + @(Get-ChildItem (Join-Path $PSScriptRoot "validation") -Filter *.ps1)) { $sourceSet += [System.IO.File]::ReadAllText($sourceFile.FullName, [System.Text.Encoding]::UTF8) }
+$checkedPaths = 0
+foreach ($codeMatch in [regex]::Matches($helpBlock, '<code>([^<]*(?:<[a-z]+>[^<]*)*)</code>')) {
+    $token = ($codeMatch.Groups[1].Value.Trim() -split ' ')[0]
+    if ($token -match '^(http|\.)') { continue }
+    if ($token -notmatch '[\\/]' -and $token -notmatch '\.(ps1|bat|json|log|html|md)$') { continue }
+    $relative = ($token -replace '^%[A-Z_]+%\\', '').Replace('/', '\').TrimEnd('\')
+    $checkedPaths++
+    if ($relative -notmatch '<' -and $relative -notmatch '\.log$' -and (Test-Path (Join-Path $PSScriptRoot $relative))) { continue }
+    foreach ($segment in ($relative -split '\\')) {
+        if ($segment -match '<' -or [string]::IsNullOrWhiteSpace($segment)) { continue }
+        Assert ($sourceSet.Contains($segment)) "Help path '$token': '$segment' exists on disk or in the sources"
+    }
+}
+Assert ($checkedPaths -ge 10) "The help path check found the help's file names"
+$quoteOpen = [string][char]0x00AB; $quoteClose = [string][char]0x00BB
+$quoted = [regex]::Matches($helpBlock, [regex]::Escape($quoteOpen) + '([^' + $quoteClose + ']+)' + [regex]::Escape($quoteClose))
+Assert ($quoted.Count -ge 8) "The help quotes interface texts"
+foreach ($quote in $quoted) {
+    Assert ($sourceSet.Contains($quote.Groups[1].Value)) "Help text '$($quote.Groups[1].Value)' occurs in the sources"
+}
+Assert ($html -match 'href="/manual#validation-config"') "The help links to the manual's validation-config section"
+Assert ($serverSource -match '"\^/manual\$"' -and $serverSource -match 'docs\\manual\\PowerBI-Control-Panel-Manual-RU\.html') "The server serves the manual at /manual"
+Assert (Test-Path (Join-Path $PSScriptRoot "docs\manual\PowerBI-Control-Panel-Manual-RU.html")) "The manual the help links to exists"
+Assert ($serverSource -notmatch 'Write-Host "  by ') "The console banner carries no author line"
+
 Write-Host "Refresh contract tests OK"

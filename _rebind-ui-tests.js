@@ -261,6 +261,18 @@ async function main() {
   run(`showApplySummary(${JSON.stringify({ ok: true, filesChanged: ['a'], totalReplacements: 1, mappings: [{}], verification: { ok: false, oldGuidsRemaining: {}, problems: [] } })}, true)`);
   assert.match(element('rebindSummary').className, /failed/, 'a done phase without a passed verification is not shown as success');
   checks++;
+
+  // 8. The log colours the lines Rebind really prints: SCAN DONE and === headers stand out,
+  //    WARN: lines are warnings, and === FAILED === stays an error.
+  run("rebindOperationId = 'op-F'; rebindBusy = true; scanComplete = false");
+  const logsEl = element('logsRebind');
+  const shownBefore = logsEl.children.length;
+  const lines = ['SCAN DONE: 1 mapping(s), 2 file(s)', '=== VERIFY ===', '  WARN: new GUID 00000000... already in:', '=== FAILED ==='];
+  statusReply = replyOf(200, { operationId: 'op-F', phase: 'scanning', running: true, logs: lines.map(text => ({ time: '12:00:00', text })) });
+  await run("pollRebindStatus('scan')");
+  const classes = logsEl.children.slice(shownBefore).map(div => (div.innerHTML.match(/class="log-text ?([a-z]*)"/) || [])[1]);
+  assert.deepEqual(classes, ['highlight', 'highlight', 'warn', 'error'], 'Rebind log lines get the intended colours');
+  checks++;
 }
 
 main().then(() => {

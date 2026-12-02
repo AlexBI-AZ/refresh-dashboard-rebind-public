@@ -174,7 +174,7 @@
   .sidebar-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .sidebar-foot {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: flex-end;
     padding: 0 20px 14px; font-size: 12px; color: var(--ink-3);
   }
   .version-pill {
@@ -661,6 +661,8 @@
   .modal h3 { font-family: var(--font-display); font-size: 18px; font-weight: 600; margin-bottom: 16px; }
   .modal .form-group { margin-bottom: 4px; }
   .modal .btn-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+  .modal .btn-row.version-foot { justify-content: space-between; align-items: center; }
+  .version-credit { font-size: 12px; color: var(--ink-3); }
   .modal-wide { width: 640px; max-height: 84vh; overflow-y: auto; }
   .modal-wide h4 { font-size: 14px; font-weight: 600; color: var(--ink); margin: 20px 0 6px; }
   .modal-wide h4:first-of-type { margin-top: 0; }
@@ -787,7 +789,6 @@
   </div>
 
   <div class="sidebar-foot">
-    <span>&copy; Alex Paraschakis</span>
     <button class="version-pill" onclick="openVersion()" title="Версии и изменения">v0.7.0</button>
   </div>
 </aside>
@@ -1146,7 +1147,7 @@
       <div class="logs" id="logsRefresh">
         <div class="empty-state">
           <svg viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
-          <span>The run log appears here after you start a refresh.</span>
+          <span>The run log appears here after you start or select a run.</span>
         </div>
       </div>
       <div class="logs" id="logsPartitionRefresh" style="display:none;">
@@ -1186,10 +1187,16 @@
   <div class="modal modal-wide">
     <h3 id="modalVersionTitle">Версии и изменения</h3>
     <div class="changelog-entry">
-      <span class="ver">v0.7.0</span><span class="date">25 ноября 2026</span>
+      <span class="ver">v0.7.0</span><span class="date">2 декабря 2026</span>
       <ul>
+        <li>На вкладке Refresh можно запускать несколько обновлений одновременно. У каждого запуска своя карточка под кнопкой Start Refresh; щелчок по карточке показывает его модели и журнал</li>
+        <li>Запуск не начинается, если у него есть общая семантическая модель или общий dataflow с идущим запуском панели; сообщение называет этот запуск</li>
+        <li>Панель хранит 20 последних завершенных запусков. После перезагрузки страницы выбранный запуск открывается снова, а перезапуск панели не прерывает идущие обновления</li>
+        <li>Compare with на вкладке Refresh: проверка в письме сравнивает данные с состоянием перед обновлением, с предыдущим запуском или с запуском перед ним. Полезно в первом обновлении после Deploy</li>
+        <li>Режим Deploy на вкладке Deploy развертывает уже опубликованные отчеты и семантические модели между этапами конвейера Fabric, с предпросмотром и сравнением</li>
         <li>Rebind больше не отдельная вкладка: он открывается переключателем Manual rebind на вкладке Deploy. Профили, Scan и Apply работают как раньше</li>
         <li>setup.bat сам ставит Python (если его нет) и fabric-cicd для вкладки Deploy</li>
+        <li>Руководство пользователя открывается из справки; в нем есть раздел о своих проверках в письме</li>
       </ul>
     </div>
     <div class="changelog-entry">
@@ -1198,6 +1205,16 @@
         <li>Новая вкладка Deploy: публикация модели и отчета из PBIP-папки в рабочую область через Microsoft fabric-cicd</li>
         <li>Dataflow в целевой рабочей области находятся по названию; GUID заменяются во временной копии, папка проекта не меняется</li>
         <li>Check проверяет публикацию без изменений в службе</li>
+        <li>Каждое обновление Refresh проверяется: до и после обновления снимается состояние каждой модели (конфиг отчета или универсальные проверки числа строк и структуры модели), результат приходит одним письмом с разделом проверки для каждой модели</li>
+        <li>Refresh и Claude-скилл powerbi-chained-refresh используют один общий движок обновления из папки runtime</li>
+        <li>Если модель начала обновляться по другому запросу, пока шли dataflow, панель ждет конца этого обновления и только потом запускает свое</li>
+        <li>Флажок Model only обновляет только семантические модели, без dataflow</li>
+        <li>Рабочие области, отчеты, модели и dataflow выбираются поиском по названию; dataflow модели добавляются сами по lineage</li>
+        <li>Новый светлый интерфейс в две колонки; панель открывается в отдельном окне Edge</li>
+        <li>setup.bat настраивает панель для текущего пользователя и проверяет готовность (-CheckOnly). Вход: device code под своей учетной записью или сертификат service principal, если он уже настроен на компьютере</li>
+        <li>Rebind надежнее: Apply меняет только файлы, просмотренные в Scan, ничего не пишет, если они изменились после Scan, и проверяет результат</li>
+        <li>Письмо уходит и во flow Power Automate, который принимает только вошедших пользователей</li>
+        <li>В письме у каждого dataflow и модели есть время завершения; Partition сверяет статус принятого запроса и показывает время последней проверки</li>
       </ul>
     </div>
     <div class="changelog-entry">
@@ -1239,7 +1256,8 @@
         <li>Аутентификация через MSAL.PS (Device Code)</li>
       </ul>
     </div>
-    <div class="btn-row">
+    <div class="btn-row version-foot">
+      <span class="version-credit">&copy; Alex Paraschakis</span>
       <button class="btn btn-save" onclick="closeModal('modalVersion')">Закрыть</button>
     </div>
   </div>
@@ -1250,9 +1268,9 @@
   <div class="modal modal-wide">
     <h3 id="modalHelpTitle">Справка</h3>
     <h4>Что это такое</h4>
-    <p>Панель управления для четырех независимых операций с Power BI / Fabric. Вкладок три: Rebind открывается переключателем <strong>Manual rebind</strong> на вкладке Deploy.</p>
+    <p>Панель управления для четырех независимых операций с Power BI / Fabric. Вкладок три: Rebind открывается переключателем <strong>Manual rebind</strong> на вкладке Deploy. Подробное описание с примерами - в <a href="/manual" target="_blank" rel="noopener">руководстве пользователя</a>.</p>
     <ul>
-      <li><strong>Refresh</strong> - обновление нескольких Dataflow, затем нескольких семантических моделей через Power BI REST API. Модели запускаются только после успешного завершения всех dataflow. Флажок <strong>Model only</strong> обновляет только модели, без dataflow; он действует на один запуск и не сохраняется в профиле. Рабочие области, отчеты, модели и dataflow выбираются поиском по названию; при выборе отчета или модели ее dataflow добавляются сами (по lineage). GUID можно вставить в свернутом разделе <strong>IDs and manual entry</strong>.</li>
+      <li><strong>Refresh</strong> - обновление нескольких Dataflow, затем нескольких семантических моделей через Power BI REST API. Несколько запусков могут идти одновременно, если у них нет общих моделей и dataflow. Каждое обновление проверяется до и после, результат приходит одним письмом. Модели запускаются только после успешного завершения всех dataflow. Флажок <strong>Model only</strong> обновляет только модели, без dataflow; он действует на один запуск и не сохраняется в профиле. Рабочие области, отчеты, модели и dataflow выбираются поиском по названию; при выборе отчета или модели ее dataflow добавляются сами (по lineage). GUID можно вставить в свернутом разделе <strong>IDs and manual entry</strong>.</li>
       <li><strong>Partition</strong> - Enhanced Refresh точно названных партиций одной таблицы одной модели (полное транзакционное обновление). Нужна емкость Premium, PPU или Embedded. Статус и история только читаются, запрос никогда не отправляется повторно.</li>
       <li><strong>Rebind</strong> (вкладка Deploy, переключатель <strong>Manual rebind</strong>) - замена GUID рабочих областей и dataflow в самой PBIP-папке по вашим парам старых и новых GUID. Сканирует <code>.tmdl</code> и <code>.json</code> файлы, находит старые GUID, заменяет на новые и проверяет результат. Сохраненные профили Rebind остаются на месте.</li>
       <li><strong>Deploy</strong> включает два режима. <strong>Publish with rebind</strong> публикует локальный PBIP через <code>fabric-cicd</code> с заменой GUID во временной копии. <strong>Deploy</strong> развертывает уже опубликованные отчеты и семантические модели между этапами конвейера Fabric.</li>
@@ -1261,14 +1279,26 @@
     <h4>Вкладка Refresh</h4>
     <p><strong>Как работает цепочка Refresh:</strong></p>
     <ul>
+      <li>Если какая-то модель уже обновляется в службе Power BI в момент запуска, запуск сразу останавливается с ошибкой, которая заканчивается «Nothing was started.»: ничего не обновляется</li>
+      <li>Перед обновлением снимается состояние каждой модели для проверки: конфиг отчета из <code>validation\reports\</code> или универсальные проверки (число строк в таблицах и структура модели)</li>
       <li>Запуск всех dataflow одновременно</li>
       <li>Ожидание завершения всех (проверка каждые 30 секунд)</li>
-      <li>После успешного завершения всех dataflow - параллельный запуск всех семантических моделей</li>
+      <li>После успешного завершения всех dataflow - параллельный запуск всех семантических моделей. Если модель в этот момент обновляется по другому запросу, статус показывает «Waiting for another refresh to finish»: панель ждет конца того обновления и только потом запускает свое</li>
       <li>Каждая модель показывает собственный статус; ошибка одной не отменяет остальные</li>
-      <li>Если заполнено Notify colleagues, после цепочки отправляется одно итоговое письмо через Power Automate</li>
+      <li>После обновления состояние моделей снимается снова и сравнивается с исходным. Проверка, которая не смогла выполниться, не останавливает обновление: в письме будет указана причина</li>
+      <li>Письмо одно на весь запуск: время и статус каждого элемента и раздел проверки для каждой модели. Если заполнено Notify colleagues, оно отправляется через Power Automate; копия письма всегда сохраняется в папке запуска</li>
+      <li><strong>Dry run</strong> не отправляет письмо, а записывает получателей, тему и итоговые строки в журнал. Данные при этом обновляются как обычно: Dry run касается только письма</li>
       <li><strong>Compare with</strong> выбирает, с чем проверка в письме сравнивает данные: с состоянием перед этим обновлением (по умолчанию), с предыдущим запуском или с запуском перед ним. Полезно после Deploy: так видно, что изменило развертывание. Если подходящих прошлых запусков нет, письмо скажет об этом</li>
       <li>Прогресс отображается точками: синяя = в процессе, зеленая = готово, красная = ошибка</li>
     </ul>
+    <p><strong>Несколько запусков одновременно.</strong> Start Refresh можно нажимать, пока идут другие запуски:</p>
+    <ul>
+      <li>У каждого запуска своя карточка под кнопкой Start Refresh: название, статус, время начала и модели. Щелчок по карточке (или выбор с клавиатуры) показывает статус моделей и журнал этого запуска</li>
+      <li>Запуск не начинается, если у него есть общая семантическая модель или общий dataflow с идущим запуском этой панели. Сообщение под кнопкой начинается с «Not started.» и называет этот запуск. Общий dataflow блокирует запуск до конца всего идущего запуска</li>
+      <li>Хранятся 20 последних завершенных запусков; более старые удаляются при запуске панели и после каждого нового старта. Идущие запуски не удаляются</li>
+      <li>После перезагрузки страницы снова открывается выбранный запуск, а идущие продолжают опрашиваться. Перезапуск панели не останавливает идущие обновления: они продолжаются в фоне и снова видны в списке</li>
+    </ul>
+    <p><strong>Свои проверки в письме.</strong> Без настройки письмо проверяет у каждой модели число строк в таблицах и структуру. Чтобы проверять то, что важно для отчета (меру по месяцам, итоговое число, свежесть данных), положите файл настройки в <code>validation\reports\</code>. Как его написать (с примерами и готовым текстом запроса для ИИ-ассистента), описано в разделе 9 <a href="/manual#validation-config" target="_blank" rel="noopener">руководства пользователя</a>.</p>
     <p><strong>Что нужно:</strong> доступ к рабочей области Power BI / Fabric (роль Member или выше), установленный модуль MSAL.PS.</p>
     <p><strong>Тайминги:</strong> статус dataflow и каждой семантической модели проверяется каждые <strong>30 секунд</strong>. Максимальное общее время ожидания - <strong>11 часов</strong>. Если за это время обновление не завершилось - таймаут и ошибка. Сами операции выполняются на стороне Fabric, так что время зависит от объема данных и загрузки capacity.</p>
 
@@ -1300,7 +1330,7 @@
       <li><strong>Сертификат (service principal)</strong> - для компьютеров, где обновления идут без участия человека. Настраивается отдельно: сертификат с закрытым ключом в хранилище пользователя и переменные <code>POWERBI_REFRESH_TENANT_ID</code>, <code>POWERBI_REFRESH_CLIENT_ID</code>, <code>POWERBI_REFRESH_CERT_THUMBPRINT</code>. Если он уже работает на компьютере, <code>setup.bat</code> предлагает использовать его; сам setup сертификаты не создает. Вход не нужен</li>
     </ul>
     <p>Если заданы переменные сертификата, используется сертификат, иначе device code; <code>POWERBI_REFRESH_AUTH_MODE</code> задает способ явно. <code>setup.bat -CheckOnly</code> проверяет готовность, ничего не меняя.</p>
-    <p>Вкладка <strong>Rebind не требует аутентификации или MSAL.PS</strong> - она работает только с локальными файлами. Partition и Deploy используют тот же вход, что и Refresh.</p>
+    <p>Режим <strong>Manual rebind не требует входа или MSAL.PS</strong> - он работает только с локальными файлами. Partition и Deploy используют тот же вход, что и Refresh.</p>
 
     <h4>Где что лежит</h4>
     <ul>
@@ -1314,21 +1344,29 @@
       <li><code>deploy-profiles.json</code> - сохраненные профили Deploy</li>
       <li><code>runtime\</code> - общий движок обновления (тот же, что у Claude-скилла), Rebind и Deploy</li>
       <li><code>validation\</code> - проверки до и после обновления и письмо о результате</li>
-      <li><code>logs/</code> - папка с логами ошибок</li>
+      <li><code>validation\reports\</code> - файлы своих проверок для писем (раздел 9 руководства)</li>
+      <li><code>refresh-runs\</code> - папка каждого запуска Refresh: статус, номер процесса и <code>errors.log</code> с причиной остановки (хранятся 20 последних завершенных)</li>
+      <li><code>%LOCALAPPDATA%\PowerBIChainedRefresh\runs\</code> - журнал, <code>summary.json</code>, снимки проверки и копия письма каждого запуска Refresh</li>
+      <li><code>logs\</code> - журналы ошибок фоновых процессов Rebind и Deploy</li>
+      <li><code>docs\manual\</code> - <a href="/manual" target="_blank" rel="noopener">руководство пользователя</a> (HTML и PDF)</li>
     </ul>
 
     <h4>Типичные проблемы</h4>
     <ul>
       <li><strong>Браузер открывается, но страница не грузится</strong> - подождите 5 секунд, обновите страницу</li>
-      <li><strong>«Not Authenticated» после входа</strong> - закройте окно панели и запустите ярлык заново; <code>setup.bat -CheckOnly</code> покажет причину</li>
-      <li><strong>«Not Authenticated» в режиме Manual rebind</strong> - нормально, Rebind не требует аутентификации</li>
+      <li><strong>«Not signed in» после входа</strong> - закройте окно панели и запустите ярлык заново; <code>setup.bat -CheckOnly</code> покажет причину</li>
+      <li><strong>«Not signed in» в режиме Manual rebind</strong> - нормально, Rebind не требует входа</li>
       <li><strong>Где вкладка Rebind?</strong> - на вкладке Deploy, переключатель <strong>Manual rebind</strong> под вкладками</li>
-      <li><strong>Ошибка «Dataflow refresh FAILED»</strong> - проверьте роль в рабочей области (нужен Member или выше)</li>
+      <li><strong>Refresh: «Not started.» после Start Refresh</strong> - у этого запуска общая модель или общий dataflow с идущим запуском, сообщение называет его. Дождитесь его конца или уберите общие элементы из этого запуска</li>
+      <li><strong>Refresh: «Nothing was started.»</strong> - модель уже обновлялась в службе Power BI в момент запуска (например, ее обновил кто-то другой). Дождитесь конца того обновления и запустите снова</li>
+      <li><strong>Refresh: «Waiting for another refresh to finish»</strong> - модель обновляется по другому запросу; панель дождется его конца и сама запустит свое обновление</li>
+      <li><strong>Refresh: «FAILED» у dataflow в журнале</strong> - причина записана в той же строке; если это ошибка доступа, проверьте роль в рабочей области (нужен Member или выше)</li>
+      <li><strong>Refresh: «Starting...» не меняется, «Worker died» или ошибка «The refresh worker stopped before the run finished»</strong> - фоновый процесс обновления не запустился или остановился. Причина в <code>refresh-runs\&lt;id&gt;\errors.log</code> (точный путь назван в сообщении), журнал самого обновления в <code>%LOCALAPPDATA%\PowerBIChainedRefresh\runs\</code>. Следующие запуски это не блокирует</li>
+      <li><strong>Письмо не проверяет нужную меру</strong> - для модели нет своего файла проверки, или его имена не совпадают с рабочей областью и моделью; см. раздел 9 <a href="/manual#validation-config" target="_blank" rel="noopener">руководства</a></li>
       <li><strong>Rebind: кнопка Apply неактивна</strong> - сначала выполните Scan и выберите «Continue with Apply» в резюме под логом</li>
-      <li><strong>Refresh: статус «Starting...» и ничего не происходит</strong> - проверьте <code>logs\refresh-worker-errors.log</code></li>
       <li><strong>Deploy: в рабочей области у модели и отчета прежняя дата</strong> - это дата последнего обновления данных, а не публикации; dataflow Deploy не публикует. Обновите модель на вкладке Refresh</li>
       <li><strong>Deploy: «Deploy needs Python with fabric-cicd»</strong> - запустите <code>setup.bat</code> еще раз (он назовет причину, если установка не прошла) и нажмите Check again</li>
-      <li><strong>Порт 8765 занят</strong> - закройте другие экземпляры сервера</li>
+      <li><strong>Порт 8765 занят</strong> - ярлык в этом случае открывает окно уже запущенной панели. Если сервер запускается через <code>launch.bat</code>, закройте другой экземпляр сервера</li>
     </ul>
     <div class="btn-row">
       <button class="btn btn-save" onclick="closeModal('modalHelp')">Закрыть</button>
@@ -3558,8 +3596,8 @@ async function pollRebindStatus(expectedPhase) {
         let cls = '';
         if (entry.text.includes('SUCCESS') || entry.text.includes('OK:')) cls = 'success';
         else if (entry.text.includes('ERROR') || entry.text.includes('FAIL')) cls = 'error';
-        else if (entry.text.includes('WARNING') || entry.text.includes('ambiguous') || entry.text.includes('already present')) cls = 'warn';
-        else if (entry.text.includes('SCAN COMPLETE') || entry.text.includes('VERIFICATION')) cls = 'highlight';
+        else if (entry.text.includes('WARN') || entry.text.includes('ambiguous') || entry.text.includes('already present')) cls = 'warn';
+        else if (entry.text.startsWith('SCAN DONE') || entry.text.startsWith('=== ')) cls = 'highlight';
         const div = document.createElement('div');
         div.className = 'log-entry';
         div.innerHTML = '<span class="log-time">' + escHtml(entry.time) + '</span><span class="log-text' + (cls ? ' ' + cls : '') + '">' + escHtml(entry.text) + '</span>';

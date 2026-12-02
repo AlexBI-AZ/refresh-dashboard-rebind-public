@@ -98,7 +98,6 @@ $tokenRenewalAge = [TimeSpan]::FromMinutes(40)
 
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host "  Power BI Dashboard Control Panel" -ForegroundColor Cyan
-Write-Host "  by Alex Paraschakis" -ForegroundColor Gray
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Rebind starts without authentication. Authenticate from the Refresh tab only if needed." -ForegroundColor Green
@@ -1041,6 +1040,10 @@ while ($listener.IsListening) {
         switch -Regex ($path) {
             "^/$" {
                 Serve-StaticFile $response $htmlFile "text/html; charset=utf-8"
+            }
+            "^/manual$" {
+                # The user manual, linked from the help. One fixed file; nothing else in docs\ is served.
+                Serve-StaticFile $response (Join-Path $scriptDir "docs\manual\PowerBI-Control-Panel-Manual-RU.html") "text/html; charset=utf-8"
             }
             "^/favicon\.(png|ico)$" {
                 $fp = Join-Path $scriptDir "favicon.png"

@@ -45,5 +45,7 @@ Temp/
 .env.*
 !.env.example
 
-# Validation tests read private report configs; they stay in the private repo.
-validation/tests/
+# These validation tests read private report configs; they stay in the private repo.
+validation/tests/Test-ValidationDryRun.ps1
+validation/tests/Test-FailurePaths.ps1
+validation/tests/fakes/

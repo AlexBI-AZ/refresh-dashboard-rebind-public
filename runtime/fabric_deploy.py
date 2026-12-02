@@ -53,7 +53,8 @@ def emit_result(ok, items=None, error=""):
 def read_config(stream):
     raw = stream.read()
     if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
+        # utf-8-sig: .NET prepends a byte order mark to stdin when the console runs in UTF-8.
+        raw = raw.decode("utf-8-sig")
     config = json.loads(raw)
     if not isinstance(config, dict):
         raise ValueError("The deploy settings must be a JSON object.")
