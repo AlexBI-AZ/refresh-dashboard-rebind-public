@@ -850,6 +850,8 @@ function New-RefreshValidationEntries {
             After = $null
             Compare = $null
             Error = ""
+            BaselineNote = "this run's pre-refresh snapshot"
+            BaselineRun = ""
         }
     }
     return $entries
@@ -883,9 +885,87 @@ function Invoke-RefreshValidationSnapshot {
     }
 }
 
+function Get-RefreshValidationChecksName {
+    # How summary.json names the checks of one model: "universal" or the config file name.
+    param([Parameter(Mandatory = $true)][object]$Config)
+
+    $universal = $null -ne $Config.PSObject.Properties["universal"] -and $Config.universal
+    if ($universal) { return "universal" }
+    return [System.IO.Path]::GetFileName([string]$Config.configPath)
+}
+
+function Find-RefreshValidationBaseline {
+    # The post-refresh snapshot of an earlier run of the same semantic model, counted back
+    # from the newest run (1 = the previous run, 2 = the one before it). Only usable runs
+    # count, by the rule of validation\Resolve-ValidationBaseline: this model refreshed
+    # successfully, its after snapshot has no query errors and used the same checks, and
+    # its verdict is not FAIL unless someone accepted that run with an accepted.json in its
+    # folder. Returns Snapshot ($null when there are not enough usable runs), the run's
+    # Folder and StartedAt, and Found (how many usable runs were seen). Read-only.
+    param(
+        [Parameter(Mandatory = $true)][string]$RunsRoot,
+        [Parameter(Mandatory = $true)][object]$Entry,
+        [Parameter(Mandatory = $true)][int]$RunsBack,
+        [AllowNull()][string]$ExcludeRunFolder
+    )
+
+    $checksName = Get-RefreshValidationChecksName $Entry.Config
+    $modelName = [string]$Entry.Model.name
+    $workspaceName = [string]$Entry.Model.workspaceName
+    $found = 0
+    if ($RunsBack -lt 1 -or -not (Test-Path -LiteralPath $RunsRoot)) {
+        return [pscustomobject]@{ Snapshot = $null; Folder = ""; StartedAt = ""; Found = 0 }
+    }
+    # Run folders start with yyyyMMdd-HHmmss, so the name order is the time order.
+    foreach ($folder in @(Get-ChildItem -LiteralPath $RunsRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+        if (-not [string]::IsNullOrWhiteSpace($ExcludeRunFolder) -and $folder.FullName.TrimEnd('\') -ieq $ExcludeRunFolder.TrimEnd('\')) { continue }
+        $summaryPath = Join-Path $folder.FullName "summary.json"
+        if (-not (Test-Path -LiteralPath $summaryPath)) { continue }
+        try { $summary = [System.IO.File]::ReadAllText($summaryPath) | ConvertFrom-Json } catch { continue }
+        if ($null -eq $summary.PSObject.Properties["Validation"] -or $null -eq $summary.Validation) { continue }
+        $models = @($summary.Validation.Models)
+        $index = -1
+        for ($i = 0; $i -lt $models.Count; $i++) {
+            if ([string]$models[$i].name -ieq $modelName -and [string]$models[$i].workspaceName -ieq $workspaceName) { $index = $i; break }
+        }
+        if ($index -lt 0) { continue }
+        $validated = $models[$index]
+        if ([string]$validated.checks -ne $checksName) { continue }
+        $overall = [string]$validated.overall
+        if (-not $overall -or $overall -eq "NotRun") { continue }
+        if ($overall -eq "FAIL" -and -not (Test-Path -LiteralPath (Join-Path $folder.FullName "accepted.json"))) { continue }
+        $refreshed = @($summary.SemanticModels | Where-Object { [string]$_.name -ieq $modelName -and [string]$_.workspaceName -ieq $workspaceName }) | Select-Object -First 1
+        if ($null -eq $refreshed -or @("Completed", "Succeeded", "Success") -notcontains [string]$refreshed.status) { continue }
+        $afterPath = Join-Path $folder.FullName "validation-$($index + 1)-after.json"
+        if (-not (Test-Path -LiteralPath $afterPath)) { continue }
+        try { $after = [System.IO.File]::ReadAllText($afterPath) | ConvertFrom-Json } catch { continue }
+        if (@($after.checks | Where-Object { [string]$_.status -eq "Error" }).Count -gt 0) { continue }
+        $found++
+        if ($found -eq $RunsBack) {
+            return [pscustomobject]@{ Snapshot = $after; Folder = $folder.Name; StartedAt = [string]$summary.StartedAt; Found = $found }
+        }
+    }
+    return [pscustomobject]@{ Snapshot = $null; Folder = ""; StartedAt = ""; Found = $found }
+}
+
+function Get-RefreshBaselineLabel {
+    param([int]$RunsBack)
+    if ($RunsBack -eq 1) { return "the previous run" }
+    if ($RunsBack -eq 2) { return "the run before the previous one" }
+    return "the run $RunsBack back"
+}
+
 function Complete-RefreshValidation {
-    # After the refresh: the after snapshots and the comparisons.
-    param([object[]]$Entries, [AllowNull()][string]$RunFolder)
+    # After the refresh: the after snapshots and the comparisons. With -BaselineRunsBack N
+    # (1 or more) each model is compared with the after snapshot of its Nth earlier usable
+    # run in -RunsRoot instead of this run's own before snapshot; when there are not enough
+    # earlier runs, the before snapshot is used and the email says so.
+    param(
+        [object[]]$Entries,
+        [AllowNull()][string]$RunFolder,
+        [int]$BaselineRunsBack = 0,
+        [AllowNull()][string]$RunsRoot
+    )
 
     $index = 0
     foreach ($entry in @($Entries)) {
@@ -893,8 +973,29 @@ function Complete-RefreshValidation {
         if ($null -eq $entry.Before) { continue }
         Invoke-RefreshValidationSnapshot -Entry $entry -Phase "after" -RunFolder $RunFolder -Index $index
         if ($null -eq $entry.After) { continue }
+        $baseline = $entry.Before
+        if ($BaselineRunsBack -gt 0) {
+            $label = Get-RefreshBaselineLabel $BaselineRunsBack
+            $earlier = $null
+            if (-not [string]::IsNullOrWhiteSpace($RunsRoot)) {
+                try { $earlier = Find-RefreshValidationBaseline -RunsRoot $RunsRoot -Entry $entry -RunsBack $BaselineRunsBack -ExcludeRunFolder $RunFolder } catch { $earlier = $null }
+            }
+            if ($null -ne $earlier -and $null -ne $earlier.Snapshot) {
+                $baseline = $earlier.Snapshot
+                $when = ""
+                try { if ($earlier.StartedAt) { $when = ", started " + ([datetime]::Parse($earlier.StartedAt, [Globalization.CultureInfo]::InvariantCulture)).ToString("yyyy-MM-dd HH:mm") } } catch { $when = "" }
+                $entry.BaselineNote = "$label of this model (run $($earlier.Folder)$when), not this run's pre-refresh snapshot"
+                $entry.BaselineRun = [string]$earlier.Folder
+                if ($RunFolder) { try { Write-RefreshJsonFile -Path (Join-Path $RunFolder "validation-$index-baseline.json") -Value $baseline } catch { } }
+                Write-RefreshLog "Validation of semantic model '$($entry.Model.name)': compared with $label (run $($earlier.Folder))."
+            } else {
+                $count = if ($null -ne $earlier) { $earlier.Found } else { 0 }
+                $entry.BaselineNote = "this run's pre-refresh snapshot, because $label was requested but only $count earlier usable run(s) of this model were found"
+                Write-RefreshLog "WARNING: Validation of semantic model '$($entry.Model.name)': $label was requested, but only $count earlier usable run(s) were found; compared with this run's pre-refresh snapshot."
+            }
+        }
         try {
-            $entry.Compare = Compare-ValidationSnapshots -Before $entry.Before -After $entry.After -Config $entry.Config
+            $entry.Compare = Compare-ValidationSnapshots -Before $baseline -After $entry.After -Config $entry.Config
             if ($RunFolder) { try { Write-RefreshJsonFile -Path (Join-Path $RunFolder "validation-$index-compare.json") -Value $entry.Compare } catch { } }
             $c = $entry.Compare.counts
             Write-RefreshLog "Validation of semantic model '$($entry.Model.name)': $($entry.Compare.overall) ($($c.pass) passed, $($c.warn) warned, $($c.fail) failed of $($c.total))."
@@ -911,14 +1012,15 @@ function Get-RefreshValidationSummary {
 
     if ($Disabled) { return $null }
     $models = @(foreach ($entry in @($Entries)) {
-        $universal = $null -ne $entry.Config.PSObject.Properties["universal"] -and $entry.Config.universal
         [pscustomobject][ordered]@{
             name = $entry.Model.name
             workspaceName = $entry.Model.workspaceName
-            checks = if ($universal) { "universal" } else { [System.IO.Path]::GetFileName([string]$entry.Config.configPath) }
+            checks = Get-RefreshValidationChecksName $entry.Config
             overall = if ($null -ne $entry.Compare) { [string]$entry.Compare.overall } else { "NotRun" }
             counts = if ($null -ne $entry.Compare) { $entry.Compare.counts } else { $null }
             error = [string]$entry.Error
+            baseline = [string]$entry.BaselineNote
+            baselineRun = [string]$entry.BaselineRun
         }
     })
     $verdicts = @($models | ForEach-Object { if ($_.overall -eq "NotRun") { "FAIL" } else { $_.overall } })
@@ -962,7 +1064,7 @@ function Complete-RefreshNotification {
     $emptyCompare = [pscustomobject][ordered]@{ overall = "FAIL"; counts = [pscustomobject][ordered]@{ total = 0; pass = 0; warn = 0; fail = 0; info = 0 }; checks = @() }
     $sections = @(foreach ($entry in @($Validation)) {
         if ($null -ne $entry.Compare) {
-            [pscustomobject]@{ Compare = $entry.Compare; Config = $entry.Config; BaselineNote = "this run's pre-refresh snapshot" }
+            [pscustomobject]@{ Compare = $entry.Compare; Config = $entry.Config; BaselineNote = [string]$entry.BaselineNote }
         } else {
             $reason = if ($entry.Error) { $entry.Error } else { "no snapshot" }
             [pscustomobject]@{ Compare = $emptyCompare; Config = $entry.Config; BaselineNote = "not available ($reason)" }
@@ -1059,7 +1161,11 @@ function Invoke-RefreshRun {
         [AllowNull()][string]$InitialMode,
         # Only for a caller that runs its own validation around this run (the validated
         # refresh with its history and baselines); everyone else gets it here.
-        [switch]$NoValidation
+        [switch]$NoValidation,
+        # What validation compares with: 0 = this run's pre-refresh snapshot, 1 = the
+        # previous usable run of each model, 2 = the run before that (see
+        # Find-RefreshValidationBaseline).
+        [ValidateRange(0, 10)][int]$BaselineRunsBack = 0
     )
 
     $script:RefreshStatusFile = if ([string]::IsNullOrWhiteSpace($StatusFile)) { $null } else { $StatusFile }
@@ -1204,7 +1310,7 @@ function Invoke-RefreshRun {
     } finally {
         # After the refresh, also a failed one: the after snapshots and the comparison.
         if (@($validation).Count -gt 0) {
-            try { Complete-RefreshValidation -Entries $validation -RunFolder $runFolder } catch { Write-RefreshLog "WARNING: Validation could not be completed: $(Get-RefreshShortError $_)" }
+            try { Complete-RefreshValidation -Entries $validation -RunFolder $runFolder -BaselineRunsBack $BaselineRunsBack -RunsRoot $root } catch { Write-RefreshLog "WARNING: Validation could not be completed: $(Get-RefreshShortError $_)" }
         }
         $endedAt = Get-Date
         try {

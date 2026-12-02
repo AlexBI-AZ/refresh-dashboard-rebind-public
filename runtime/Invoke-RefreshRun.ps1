@@ -43,6 +43,9 @@ param(
     [string]$ErrorLogPath,
     [Alias("DryRun")][switch]$PreviewEmail,
     [switch]$NoValidation,
+    # 0 (default): validation compares with this run's pre-refresh snapshot; 1: with the
+    # previous usable run of each model; 2: with the run before that.
+    [ValidateRange(0, 10)][int]$BaselineRunsBack = 0,
     [switch]$Confirmed
 )
 
@@ -85,7 +88,7 @@ if (-not [string]::IsNullOrWhiteSpace($PlanBase64)) {
 $result = Invoke-RefreshRun -WorkspaceName $WorkspaceName -ReportName $ReportName -Plan $plan `
     -ExcludeDataflow $ExcludeDataflow -Recipients $Recipients -PreviewEmail:$PreviewEmail -Confirmed:$Confirmed `
     -StatusFile $StatusFile -RunsRoot $RunsRoot -EmailModulePath (Join-Path $ProjectRoot "refresh-email.ps1") `
-    -InitialToken $initialToken -InitialMode $initialMode -NoValidation:$NoValidation
+    -InitialToken $initialToken -InitialMode $initialMode -NoValidation:$NoValidation -BaselineRunsBack $BaselineRunsBack
 $initialToken = $null
 
 if ($null -eq $result) { return }

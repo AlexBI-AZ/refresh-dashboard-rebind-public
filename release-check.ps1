@@ -7,6 +7,10 @@ $localOnlyFiles = @(
     "profiles.json",
     "rebind-profiles.json",
     "partition-refresh-profiles.json",
+    "deploy-profiles.json",
+    "deploy-status.json",
+    "deploy-promotion-status.json",
+    "deploy.lock",
     "refresh-status.json",
     "refresh-worker.json",
     "rebind-status.json",
@@ -25,6 +29,9 @@ $foundLocalFiles = @(
 )
 if (Test-Path -LiteralPath (Join-Path $projectRoot "logs")) {
     $foundLocalFiles += "logs/"
+}
+if (Test-Path -LiteralPath (Join-Path $projectRoot "refresh-runs")) {
+    $foundLocalFiles += "refresh-runs/"
 }
 
 $sourceFiles = Get-ChildItem -LiteralPath $projectRoot -Recurse -Force -File |

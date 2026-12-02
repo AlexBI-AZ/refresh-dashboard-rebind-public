@@ -34,6 +34,20 @@ Assert ($batText -match 'powershell\.exe -NoProfile -ExecutionPolicy Bypass -Fil
 Assert ($batText -match "`r`n") "setup.bat must use CRLF line endings"
 $checks++
 
+# --- the Deploy installer: per user, signed python.org installer only -----------------
+$toolsPath = Join-Path $repo "runtime\deploy-tools.ps1"
+$toolsBytes = [System.IO.File]::ReadAllBytes($toolsPath)
+Assert (-not ($toolsBytes | Where-Object { $_ -gt 127 })) "runtime\deploy-tools.ps1 must be ASCII-only"
+[System.Management.Automation.Language.Parser]::ParseFile($toolsPath, [ref]$null, [ref]$parseErrors) | Out-Null
+Assert ($parseErrors.Count -eq 0) "runtime\deploy-tools.ps1 must parse: $($parseErrors | Select-Object -First 1)"
+$toolsText = [System.IO.File]::ReadAllText($toolsPath)
+Assert ($toolsText -match '"--scope", "user"') "winget installs Python for the current user"
+Assert ($toolsText -match 'InstallAllUsers=0' -and $toolsText -notmatch 'InstallAllUsers=1') "The python.org installer runs per user"
+$orgBody = [regex]::Match($toolsText, '(?s)function Install-DeployPythonFromPythonOrg \{.*?\n\}').Value
+Assert ($orgBody.IndexOf("Test-DeployPythonInstallerSignature") -gt 0 -and $orgBody.IndexOf("Test-DeployPythonInstallerSignature") -lt $orgBody.IndexOf("Start-Process")) "The installer signature is checked before the installer starts"
+Assert ($toolsText -notmatch '(?i)Machine"\)|-Verb RunAs') "The Deploy installer never asks for admin rights or writes machine variables"
+$checks++
+
 # --- load the functions without running the setup -----------------------------------
 . $setupPath
 Assert ($script:SetupChanges.Count -eq 0) "Dot-sourcing setup.ps1 must not run it"
@@ -97,6 +111,62 @@ function Write-SetupIcon([string]$PngPath, [string]$IcoPath) { Register-Call "ic
 $realUnblock = ${function:Unblock-SetupFiles}
 function Unblock-SetupFiles([object[]]$Files) { Register-Call "unblock"; & $realUnblock $Files }
 
+# Deploy tools (runtime\deploy-tools.ps1). The real functions are kept for the read-only
+# checks below; the fakes stand for a PC state and record every install step.
+$realFindBasePython = ${function:Find-DeployBasePython}
+$realInstallerUrl = ${function:Get-DeployPythonOrgInstallerUrl}
+$realSignatureCheck = ${function:Test-DeployPythonInstallerSignature}
+$script:FakeDeploy = @{}
+function Reset-FakeDeploy {
+    # Default: Deploy is ready in the panel's environment, so the step changes nothing.
+    $script:FakeDeploy = @{ Available = $true; Source = "panel environment"; Warning = ""; EnvRuns = $true; BasePython = $true; Winget = "ok"; PythonOrg = "ok"; Pip = "ok" }
+}
+Reset-FakeDeploy
+function Get-DeployEnvironmentPaths {
+    $root = Join-Path $sandbox "AppData\PowerBIControlPanel\deploy-venv"
+    return [pscustomobject]@{ Root = $root; Python = (Join-Path $root "Scripts\python.exe"); Requirements = (Join-Path $repo "runtime\deploy-requirements.txt") }
+}
+function Get-DeployPythonInfo {
+    if ($script:FakeDeploy.Available) {
+        return [pscustomobject]@{ available = $true; pythonPath = "C:\fake\python.exe"; source = $script:FakeDeploy.Source; pythonVersion = "3.13.17"
+            fabricCicdVersion = $(if ($script:FakeDeploy.Warning) { "1.3.0" } else { "1.4.0" }); expectedVersion = "1.4.0"; warning = $script:FakeDeploy.Warning; error = ""; installHint = "" }
+    }
+    return [pscustomobject]@{ available = $false; pythonPath = ""; source = ""; pythonVersion = ""; fabricCicdVersion = ""; expectedVersion = "1.4.0"
+        warning = ""; error = "Python was not found on this PC."; installHint = "Run setup.bat again." }
+}
+function Test-DeployEnvironmentRuns { return $script:FakeDeploy.EnvRuns }
+function Find-DeployBasePython {
+    if ($script:FakeDeploy.BasePython) { return [pscustomobject]@{ Path = "C:\fake\base\python.exe"; Prefix = ""; Version = "3.13.17" } }
+    return $null
+}
+function Install-DeployPythonWithWinget {
+    Register-Call "winget"
+    if ($script:FakeDeploy.Winget -eq "fail") { throw "winget is not available on this PC." }
+    if ($script:FakeDeploy.Winget -eq "ok") { $script:FakeDeploy.BasePython = $true }
+    return $true
+}
+function Install-DeployPythonFromPythonOrg {
+    Register-Call "python-org"
+    if ($script:FakeDeploy.PythonOrg -eq "fail") { throw "The downloaded Python installer has no valid signature (NotSigned)." }
+    $script:FakeDeploy.BasePython = $true
+    return $true
+}
+function New-DeployEnvironment { param([object]$BasePython) Register-Call "venv:$($BasePython.Version)"; $script:FakeDeploy.EnvRuns = $true }
+function Remove-DeployEnvironment { Register-Call "remove-venv"; $script:FakeDeploy.EnvRuns = $false }
+function Install-DeployFabricCicd {
+    Register-Call "pip"
+    if ($script:FakeDeploy.Pip -eq "fail") { throw "pip could not install fabric-cicd: Could not find a version that satisfies the requirement" }
+    $script:FakeDeploy.Available = $true
+    $script:FakeDeploy.Source = "panel environment"
+    $script:FakeDeploy.Warning = ""
+}
+function Set-FakeCleanPc {
+    # No Python at all and no environment.
+    $script:FakeDeploy.Available = $false
+    $script:FakeDeploy.EnvRuns = $false
+    $script:FakeDeploy.BasePython = $false
+}
+
 function Reset-Fakes {
     $script:Calls.Clear()
     $script:SetupChanges.Clear()
@@ -105,6 +175,7 @@ function Reset-Fakes {
     $script:SecretAnswers.Clear()
     $script:ForbidChanges = $false
     $script:SetupDryRun = $false
+    Reset-FakeDeploy
 }
 
 function Invoke-TestSetup {
@@ -307,6 +378,123 @@ try {
     $script:SecretAnswers.Enqueue("")
     $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; NoLaunch = $true }
     Assert ($script:Calls.Count -eq 0 -and -not $script:FakeVars["REFRESH_EMAIL_WEBHOOK_URL"]) "Enter skips when nothing is saved"
+    $checks++
+
+    # --- Deploy tools: a working setup is left alone ---------------------------------------
+    Reset-Fakes
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ($script:Calls.Count -eq 0) "A ready Deploy setup changes nothing (calls: $($script:Calls -join ', '))"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "OK" -and (Get-ReadinessItem $run "Deploy").Detail -match "fabric-cicd 1\.4\.0") "Readiness reports Deploy as ready"
+    Reset-Fakes
+    $script:FakeDeploy.Source = "PATH"
+    $script:FakeDeploy.Warning = "fabric-cicd 1.3.0 is installed; the panel was tested with 1.4.0."
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ($script:Calls.Count -eq 0) "A Python of the user's own (PATH) is never changed"
+    Assert ($run.Text -match "tested with 1\.4\.0" -and (Get-ReadinessItem $run "Deploy").Status -eq "WARN") "Its version difference is reported"
+    $checks++
+
+    # --- Deploy tools: a clean PC gets Python from winget, then the environment ------------
+    Reset-Fakes
+    Set-FakeCleanPc
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "winget,venv:3.13.17,pip") "Clean PC: winget, environment, fabric-cicd in that order (calls: $($script:Calls -join ', '))"
+    Assert ($run.Text -match "Installing Python for the current user") "The Python install is announced before it starts"
+    Assert ($run.Text -match "Python 3\.13\.17 \(panel environment\) has fabric-cicd 1\.4\.0") "The result is reported"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "OK" -and $run.Readiness.Ready) "Ready, with Deploy ready"
+    $checks++
+
+    # --- winget fails: the python.org installer is used -----------------------------------
+    Reset-Fakes
+    Set-FakeCleanPc
+    $script:FakeDeploy.Winget = "fail"
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "winget,python-org,venv:3.13.17,pip") "winget, then python.org (calls: $($script:Calls -join ', '))"
+    Assert ($run.Text -match "winget did not install Python \(winget: winget is not available") "The winget failure is explained"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "OK") "Deploy ready after the python.org install"
+    Reset-Fakes
+    Set-FakeCleanPc
+    $script:FakeDeploy.Winget = "silent"
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "winget,python-org,venv:3.13.17,pip") "winget that installs nothing usable also falls back to python.org"
+    $checks++
+
+    # --- both installs fail: reported, nothing else runs, the other tabs stay ready -------
+    Reset-Fakes
+    Set-FakeCleanPc
+    $script:FakeDeploy.Winget = "fail"
+    $script:FakeDeploy.PythonOrg = "fail"
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "winget,python-org") "No environment without Python (calls: $($script:Calls -join ', '))"
+    Assert ($run.Text -match "Python could not be installed \(winget: .*; python\.org: .*no valid signature") "Both reasons are named"
+    Assert ($run.Text -match "python\.org/downloads/windows") "The manual install is explained"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "WARN" -and $run.Readiness.Ready) "Deploy is a warning; the panel is still ready for the other tabs"
+    $checks++
+
+    # --- Python present, environment missing or broken, wrong fabric-cicd, pip failing ----
+    Reset-Fakes
+    $script:FakeDeploy.Available = $false
+    $script:FakeDeploy.EnvRuns = $false
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "venv:3.13.17,pip") "An installed Python is used; no install (calls: $($script:Calls -join ', '))"
+    Reset-Fakes
+    $script:FakeDeploy.Available = $false
+    $script:FakeDeploy.EnvRuns = $false
+    New-Item -ItemType Directory -Path (Get-DeployEnvironmentPaths).Root -Force | Out-Null
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "remove-venv,venv:3.13.17,pip") "An environment that no longer starts is recreated (calls: $($script:Calls -join ', '))"
+    Remove-Item -LiteralPath (Get-DeployEnvironmentPaths).Root -Recurse -Force
+    Reset-Fakes
+    $script:FakeDeploy.Warning = "fabric-cicd 1.3.0 is installed; the panel was tested with 1.4.0."
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ((@($script:Calls) -join ",") -eq "pip") "The panel's own environment with another fabric-cicd gets the pinned version (calls: $($script:Calls -join ', '))"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "OK") "Then it is ready"
+    Reset-Fakes
+    $script:FakeDeploy.Available = $false
+    $script:FakeDeploy.Pip = "fail"
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ($run.Text -match "pip could not install fabric-cicd" -and $run.Text -match "internet connection") "A pip failure is explained"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "WARN" -and $run.Readiness.Ready) "A pip failure is a warning"
+    $checks++
+
+    # --- dry run, -SkipDeployTools and the check alone change nothing ---------------------
+    Reset-Fakes
+    Set-FakeCleanPc
+    $script:SetupDryRun = $true
+    $script:ForbidChanges = $true
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true }
+    Assert ($script:Calls.Count -eq 0) "A dry run installs nothing (calls: $($script:Calls -join ', '))"
+    foreach ($expected in @("would: install Python 3.13 for the current user with winget*", "would: if winget fails, install Python 3.13.17 for the current user from python.org", "would: create the Deploy Python environment*", "would: install fabric-cicd 1.4.0 into the Deploy environment")) {
+        Assert (@($script:SetupChanges | Where-Object { $_ -like $expected }).Count -eq 1) "Dry run reports: $expected (got: $($script:SetupChanges -join '; '))"
+    }
+    Assert ($run.Text -notmatch "Installing Python for the current user|Installing fabric-cicd") "A dry run does not announce installs"
+    Reset-Fakes
+    Set-FakeCleanPc
+    $run = Invoke-TestSetup @{ SignIn = "DeviceCode"; SkipWebhook = $true; NoLaunch = $true; SkipDeployTools = $true }
+    Assert ($script:Calls.Count -eq 0 -and $run.Text -notmatch "Deploy tab: Python") "-SkipDeployTools skips the step"
+    Assert ((Get-ReadinessItem $run "Deploy").Status -eq "WARN") "and the check still reports Deploy"
+    $run = Invoke-TestSetup @{ CheckOnly = $true }
+    Assert ($script:Calls.Count -eq 0 -and (Get-ReadinessItem $run "Deploy").Detail -match "Run setup\.bat again") "The check alone installs nothing and says what to do"
+    $checks++
+
+    # --- the real read-only pieces: installer URL and the signature check -----------------
+    $url = & $realInstallerUrl
+    Assert ($url -match '^https://www\.python\.org/ftp/python/3\.13\.17/python-3\.13\.17(-amd64|-arm64)?\.exe$') "python.org installer URL: $url"
+    $unsigned = Join-Path $sandbox "unsigned-python-installer.exe"
+    [System.IO.File]::WriteAllBytes($unsigned, [byte[]](0x4D, 0x5A, 0, 0))
+    $unsignedError = ""
+    try { & $realSignatureCheck -Path $unsigned } catch { $unsignedError = $_.Exception.Message }
+    Assert ($unsignedError -match "no valid signature") "An unsigned installer is refused: $unsignedError"
+    $otherSigner = (Get-Command powershell.exe).Source
+    if ((Get-AuthenticodeSignature -LiteralPath $otherSigner).Status -eq "Valid") {
+        $otherError = ""
+        try { & $realSignatureCheck -Path $otherSigner } catch { $otherError = $_.Exception.Message }
+        Assert ($otherError -match "not by the Python Software Foundation") "A file signed by someone else is refused: $otherError"
+    }
+    $realBase = & $realFindBasePython
+    if ($realBase -and (Get-AuthenticodeSignature -LiteralPath $realBase.Path).Status -eq "Valid") {
+        & $realSignatureCheck -Path $realBase.Path
+        Write-Host "  (signature check accepted this PC's Python $($realBase.Version) at $($realBase.Path))" -ForegroundColor DarkGray
+    }
     $checks++
 
     # --- a Windows PowerShell version check that refuses PowerShell 7 ---------------------

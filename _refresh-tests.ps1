@@ -12,7 +12,7 @@ $errors = $null
 $serverAst = [System.Management.Automation.Language.Parser]::ParseInput($serverSource, [ref]$tokens, [ref]$errors)
 Assert ($errors.Count -eq 0) "server.ps1 must parse"
 
-foreach ($functionName in @("Get-RefreshProfileItems", "Get-UniqueRefreshProfiles", "ConvertTo-JsonArray", "Get-NormalizedRecipients", "Get-RefreshRequest")) {
+foreach ($functionName in @("Get-RefreshProfileItems", "Get-UniqueRefreshProfiles", "ConvertTo-JsonArray", "Get-NormalizedRecipients", "Get-RefreshBaselineRunsBack", "Get-RefreshRequest")) {
     $functionAst = $serverAst.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
@@ -75,6 +75,18 @@ Assert $multiple.Ok "Multiple semantic models should be accepted"
 Assert ($multiple.SemanticModels.Count -eq 2) "Both semantic models should be retained"
 Assert ($multiple.NotificationRecipients.Count -eq 2) "Duplicate recipient should be removed"
 Assert $multiple.EmailDryRun "Dry-run flag should be retained"
+Assert ($multiple.BaselineRunsBack -eq 0) "Without a choice, validation compares with the run's own starting point"
+
+# "Compare with" (BaselineRunsBack): 0, 1 or 2; anything else is refused.
+$baseBody = @{ WorkspaceId = $workspaceId; DataflowIds = @($dataflowId); DatasetId = $datasetId }
+foreach ($case in @(@{ Value = 1; Expected = 1 }, @{ Value = "2"; Expected = 2 }, @{ Value = ""; Expected = 0 }, @{ Value = 0; Expected = 0 })) {
+    $parsed = Get-RefreshRequest ([pscustomobject]($baseBody + @{ BaselineRunsBack = $case.Value }))
+    Assert ($parsed.Ok -and $parsed.BaselineRunsBack -eq $case.Expected) "BaselineRunsBack '$($case.Value)' should become $($case.Expected)"
+}
+foreach ($bad in @(3, -1, "two", "1.5")) {
+    $parsed = Get-RefreshRequest ([pscustomobject]($baseBody + @{ BaselineRunsBack = $bad }))
+    Assert (-not $parsed.Ok -and $parsed.Error -match "BaselineRunsBack") "BaselineRunsBack '$bad' should be refused"
+}
 
 # Model only (the Refresh tab's "Model only" box): no dataflows, and the dataflow
 # workspace is then optional because each semantic model carries its own.
@@ -176,6 +188,9 @@ try {
     Assert ($psi.Arguments -match '-PreviewEmail') "An email dry run becomes -PreviewEmail"
     Assert ($psi.Arguments -match '-Recipients "first@example.com,second@example.com"') "Recipients travel as one comma-separated value"
     Assert ($psi.Arguments -match '-Confirmed') "The runner is confirmed"
+    Assert ($psi.Arguments -notmatch '-BaselineRunsBack') "The default comparison adds no argument"
+    $twoBack = Get-RefreshRequest ([pscustomobject]($baseBody + @{ BaselineRunsBack = 2 }))
+    Assert ((New-RefreshRunnerStartInfo -RefreshRequest $twoBack -RunnerPath $runnerPath -StatusFile $statusPath -ErrorLogPath $errorPath).Arguments -match '-BaselineRunsBack 2(\s|$)') "The run before the previous one becomes -BaselineRunsBack 2"
     $noToken = New-RefreshRunnerStartInfo -RefreshRequest $legacy -RunnerPath $runnerPath -StatusFile $statusPath -ErrorLogPath $errorPath
     Assert ([string]::IsNullOrEmpty($noToken.EnvironmentVariables["POWERBI_REFRESH_INITIAL_TOKEN"])) "Without a token nothing is handed over"
     $liveEmail = Get-RefreshRequest ([pscustomobject]@{ WorkspaceId = $workspaceId; DataflowIds = @($dataflowId); DatasetId = $datasetId; NotificationRecipients = @("first@example.com") })
@@ -225,11 +240,40 @@ $bound["modeSeen"] = [string]$env:POWERBI_REFRESH_INITIAL_TOKEN_MODE
     Assert (-not (Test-RefreshWorkerAlive $workerPath)) "A worker that exited is dead"
     [ordered]@{ pid = $PID; startTime = "2000-01-01T00:00:00.0000000+00:00" } | ConvertTo-Json | Set-Content -LiteralPath $workerPath
     Assert (-not (Test-RefreshWorkerAlive $workerPath)) "A reused process ID with another start time is not the worker"
-    Assert ($serverSource -match 'running -and \(Test-RefreshWorkerAlive \$workerFile\)') "The start endpoint refuses only while the worker lives"
-    Assert ($serverSource -match 'running -and -not \(Test-RefreshWorkerAlive \$workerFile\)\) \{ \$s\.running = \$false \}') "The status endpoint reports a dead worker as not running"
 } finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# Parallel runs: each start gets its own run folder, and the routes guard it. The run store
+# itself is tested in _refresh-runs-tests.ps1.
+function Get-ServerRouteText {
+    param([string]$Pattern)
+    foreach ($switch in $serverAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.SwitchStatementAst] }, $true)) {
+        foreach ($clause in $switch.Clauses) {
+            if ($clause.Item1.Extent.Text.Trim('"', "'") -eq $Pattern) { return $clause.Item2.Extent.Text }
+        }
+    }
+    return $null
+}
+$startRoute = Get-ServerRouteText '^/api/refresh/start$'
+Assert ($null -ne $startRoute) "The start route exists"
+$conflictCheckAt = $startRoute.IndexOf('Find-RefreshRunConflicts')
+Assert ($conflictCheckAt -ge 0 -and $conflictCheckAt -lt $startRoute.IndexOf('Get-Token') -and $conflictCheckAt -lt $startRoute.IndexOf('Process]::Start')) "The start route checks conflicts before sign-in and before it starts a process"
+Assert ($startRoute -match '\$runFolder = Join-Path \$refreshRunsDir \$runId' -and $startRoute -match '\$runStatusFile = Join-Path \$runFolder "status\.json"' -and $startRoute -match '-StatusFile \$runStatusFile ') "The runner writes the run folder's status.json"
+Assert ($startRoute -match '\$runErrorLog = Join-Path \$runFolder "errors\.log"' -and $startRoute -match '-ErrorLogPath \$runErrorLog ') "The runner's stop reason goes to the run folder's errors.log"
+Assert ($startRoute -notmatch 'refresh-worker-errors\.log') "The start route no longer uses the shared error log"
+$statusRoute = Get-ServerRouteText '^/api/refresh/status$'
+Assert ($null -ne $statusRoute) "The status route exists"
+$idCheckAt = $statusRoute.IndexOf('Test-RefreshRunId')
+Assert ($idCheckAt -ge 0 -and $statusRoute.IndexOf('Join-Path') -gt $idCheckAt) "The status route checks the run ID before it builds a path"
+$runsRoute = Get-ServerRouteText '^/api/refresh/runs$'
+Assert ($null -ne $runsRoute -and $runsRoute -match 'if \(\$method -ne "GET"\) \{ \$response\.StatusCode = 405; continue \}') "The runs route exists and accepts only GET"
+Assert ($serverSource -cnotmatch '\$statusFile\b' -and $serverSource -cnotmatch '\$workerFile\b') "No route reads the old single-run files"
+Assert (([regex]::Matches($serverSource, '\$legacyStatusFile\b')).Count -eq 2 -and ([regex]::Matches($serverSource, '\$legacyWorkerFile\b')).Count -eq 2) "The legacy files are used only by the startup check"
+Assert ($serverSource -match 'Initialize-RefreshRuns -LegacyStatusFile \$legacyStatusFile -LegacyWorkerFile \$legacyWorkerFile -RunsDir \$refreshRunsDir') "Startup reconciles the runs instead of resetting a status file"
+$gitignore = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot ".gitignore"))
+Assert ($gitignore -match '(?m)^refresh-runs/\r?$') ".gitignore lists refresh-runs/"
+Assert (-not [regex]::IsMatch($serverSource, '[^\x00-\x7F]')) "server.ps1 stays ASCII-only"
 
 # An unverified (Unknown) item is shown red, like a failure.
 $html = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "index.html"))

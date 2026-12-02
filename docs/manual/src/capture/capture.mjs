@@ -2,6 +2,8 @@
 // Needs two servers that are already running:
 //   real panel: server.ps1 from a throw-away copy, sign-in disabled, on port 8799
 //   mock panel: mock-server.mjs (fictional signed-in data) on port 8798
+// The Rebind fixture (make-fixture.ps1) and the Deploy profile use D:\Projects; when D: is
+// not a real drive, map a scratch folder to it with subst for the capture and remove it after.
 // Usage: node capture.mjs <chrome.exe> <output folder> <scratch folder for the Chrome profile>
 // Writes <name>.png (1440x900 CSS pixels at 2x) and badges.json (element boxes in CSS pixels).
 import { spawn } from "node:child_process";
@@ -10,8 +12,9 @@ import path from "node:path";
 
 const [chromePath, outDir, scratch] = process.argv.slice(2);
 if (!chromePath || !outDir || !scratch) { console.error("Usage: node capture.mjs <chrome.exe> <out> <scratch>"); process.exit(1); }
-const REAL = "http://localhost:8799/";
-const MOCK = "http://localhost:8798/";
+// CAPTURE_REAL_PORT and CAPTURE_MOCK_PORT override the ports when 8799 or 8798 are taken.
+const REAL = `http://localhost:${process.env.CAPTURE_REAL_PORT || 8799}/`;
+const MOCK = `http://localhost:${process.env.CAPTURE_MOCK_PORT || 8798}/`;
 const W = 1440, H = 900, SCALE = 2, DEBUG_PORT = 9333;
 fs.mkdirSync(outDir, { recursive: true });
 const profileDir = path.join(scratch, "chrome-capture-profile");
@@ -100,7 +103,7 @@ await shot("02-refresh-profile", [".profile-card.selected", "#profileName", "#ws
 
 // 02b The same form scrolled to its end: notification, IDs, Save Profile.
 await js("document.querySelector('.config-pane').scrollTop = 100000; true");
-await shot("02b-refresh-profile-end", ["#modelOnly", "#notifyEmails", "#emailDryRun", "#refreshAdvanced > summary", "#formRefresh .form-footer .btn-save"]);
+await shot("02b-refresh-profile-end", ["#modelOnly", "#notifyEmails", "#emailDryRun", "#baselineRunsBack", "#refreshAdvanced > summary", "#formRefresh .form-footer .btn-save"]);
 await js("document.querySelector('.config-pane').scrollTop = 0; true");
 
 // 03 The report and semantic model picker, opened.
@@ -137,9 +140,9 @@ await waitFor("document.querySelectorAll('#logsPartitionRefresh .log-entry').len
 await shot("07-partition", ["#pillPartitionRefresh", "#pwsPickerInput", "#pmodelPickerInput", "#partitionTableName", "#partitionNames", "#partitionAdvanced > summary", "#btnStartPartitionRefresh", "#controlsPartitionRefresh .btn-save", "#partitionRefreshState", "#logsPartitionRefresh"]);
 
 // 08 Rebind form (real server, fictional PBIP fixture).
-await open(REAL, { "dashboard-tab": "rebind", "rebind-selected": "Sales Overview: DEV to TEST" });
+await open(REAL, { "dashboard-tab": "rebind", "deploy-mode": "rebind", "rebind-selected": "Sales Overview: DEV to TEST" });
 await waitFor("document.getElementById('reportPath').value.length > 0 && !document.getElementById('btnScan').disabled");
-await shot("08-rebind-form", ["#pillRebind", "#rebindProfileList .profile-card", "#rebindProfileName", "#reportPath", "#mappingList .mapping-row select", "#mappingList .mapping-row .form-group:nth-child(2) input", "#mappingList .btn-row-swap", "#mappingList .mapping-row .form-group:nth-child(4) input", "#mappingList .btn-row-remove", ".btn-add-mapping", "#formRebind .form-footer .btn-save", "#controlsRebind .pipeline", "#btnScan", "#btnApply"]);
+await shot("08-rebind-form", ["#modeRebind", "#rebindProfileList .profile-card", "#rebindProfileName", "#reportPath", "#mappingList .mapping-row select", "#mappingList .mapping-row .form-group:nth-child(2) input", "#mappingList .btn-row-swap", "#mappingList .mapping-row .form-group:nth-child(4) input", "#mappingList .btn-row-remove", ".btn-add-mapping", "#formRebind .form-footer .btn-save", "#controlsRebind .pipeline", "#btnScan", "#btnApply"]);
 
 // 09 After Scan: technical log, summary and decision.
 await click("#btnScan");
@@ -150,6 +153,29 @@ await shot("09-rebind-scan", ["#controlsRebind .pipeline", "#logsRebind", "#rebi
 await click("#btnSummaryApply");
 await waitFor("document.getElementById('rebindSummaryTitle').textContent.indexOf('Rebind') === 0 && document.getElementById('statusBadge').textContent !== 'Applying...'", 60000);
 await shot("10-rebind-apply", ["#controlsRebind .pipeline", "#logsRebind", "#rebindSummaryTitle", "#rebindSummaryStats", "#rebindSummaryDetails", "#btnSummaryReset"]);
+
+// 11 Deploy (mock): a saved profile prepared; one dataflow has no match in the target.
+await open(MOCK, { "dashboard-tab": "deploy", "deploy-selected": "Sales Overview: TEST to PROD" });
+await waitFor("document.getElementById('authBadge').textContent.indexOf('Signed in') === 0 && document.getElementById('deployEnv').className.indexOf('ok') >= 0 && !document.getElementById('btnDeployPrepare').disabled");
+await click("#btnDeployPrepare");
+await waitFor("document.querySelectorAll('#deployPlan table').length === 3 && document.getElementById('btnDeployRun').disabled");
+await shot("11-deploy-plan", ["#pillDeploy", "#deployModeSwitch", "#deployProfileList .profile-card", "#deployPath", "#dwsPickerInput", "#deployItemModel", "#deployItemReport", "#deployAdvanced > summary", "#formDeploy .form-footer .btn-save",
+  "#controlsDeploy .pipeline", "#btnDeployPrepare", "#btnDeployCheck", "#btnDeployRun", "#deployEnv", "#deployNote", ".deploy-target", ".deploy-list.blockers", "#deployPlan table:nth-of-type(1)"]);
+
+// 12 The same plan scrolled to the source workspaces and dataflows.
+await js("document.querySelector('#deployPlan table:nth-of-type(2)').scrollIntoView({ block: 'start' }); true");
+await shot("12-deploy-dataflows", ["#deployPlan table:nth-of-type(2)", "#deployPlan table:nth-of-type(2) select", "#deployPlan table:nth-of-type(3)", "#deployPlan table:nth-of-type(3) tr:nth-child(2) .tag", "#deployPlan select.needs-choice", "#deployPlan table:nth-of-type(3) tr:nth-child(4) .tag", "#deployPlan p:last-of-type"]);
+
+// 13 The missing dataflow chosen by hand, then Deploy (the confirmation is accepted).
+await js(`onDeployDataflowChoice(1, ${JSON.stringify("00000000-0000-0000-0000-000000000312")})`);
+await waitFor("!document.getElementById('btnDeployRun').disabled");
+await js("window.confirm = function () { return true; }; true");
+await click("#btnDeployRun");
+await waitFor("document.getElementById('deploySummary').classList.contains('visible') && document.getElementById('statusBadge').textContent === 'Deployed'");
+await js("document.getElementById('deployOutput').scrollTop = 0; true");
+await shot("13-deploy-done", ["#controlsDeploy .pipeline", "#statusBadge", "#deploySummaryTitle", "#deploySummaryMessage", "#deploySummaryDetails", "#btnDeployRun", "#deployPlan"]);
+await js("document.getElementById('logsDeploy').scrollIntoView({ block: 'end' }); true");
+await shot("14-deploy-log", ["#logsDeploy", "#logsDeploy .log-entry:nth-last-child(4)"]);
 
 fs.writeFileSync(path.join(outDir, "badges.json"), JSON.stringify({ viewport: [W, H], boxes: badges }, null, 2));
 if (dialogs.length) console.log("dialogs seen (dismissed):", dialogs);

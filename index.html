@@ -21,6 +21,7 @@
     --refresh: #2B59D9;
     --partition: #0B7D6E;
     --rebind: #6D47D9;
+    --deploy: #B4541A;
 
     --ok: #12805C;     --ok-soft: #E6F4EE;     --ok-line: #A9D9C4;
     --err: #C23A2E;    --err-soft: #FCECEA;    --err-line: #F0B8B1;
@@ -43,6 +44,7 @@
   body { --accent: var(--refresh); }
   body[data-tab="partition-refresh"] { --accent: var(--partition); }
   body[data-tab="rebind"] { --accent: var(--rebind); }
+  body[data-tab="deploy"] { --accent: var(--deploy); }
   body {
     --accent-soft: color-mix(in srgb, var(--accent) 9%, white);
     --accent-line: color-mix(in srgb, var(--accent) 35%, white);
@@ -82,6 +84,21 @@
     margin: 0 16px 16px; padding: 3px; border-radius: 10px;
     background: #E7EAF0;
   }
+  /* Deploy tab: switch between publishing with fabric-cicd and the manual (in-place) Rebind. */
+  .mode-switch {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+    margin: -8px 16px 16px; padding: 2px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface);
+  }
+  .mode-pill {
+    display: flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 5px 6px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--ink-2); font-size: 12px; font-weight: 600;
+    transition: background 0.15s, color 0.15s;
+  }
+  .mode-pill:hover { color: var(--ink); }
+  .mode-pill.active { background: var(--accent-soft); color: var(--accent-strong); }
+  .mode-pill .icon { width: 14px; height: 14px; }
   .tab-pill {
     display: flex; flex-direction: column; align-items: center; gap: 3px;
     padding: 8px 4px 7px; border: 0; border-radius: 8px; background: transparent;
@@ -237,6 +254,8 @@
     font-size: 13px; font-weight: 600; color: var(--ink);
   }
   .form-group .hint { font-size: 12px; color: var(--ink-3); margin-top: -3px; }
+  .form-group > label.sub-label { margin-top: 8px; }
+  .form-group select + .hint { margin-top: 0; }
   .form-group input, .form-group select, .form-group textarea,
   .df-row input, .semantic-row input {
     width: 100%; min-width: 0; height: 38px; padding: 0 12px;
@@ -470,6 +489,35 @@
   .item-status-row .dot.done::after, .item-status-row .dot.failed::after { display: none; }
   .item-status-row .dot.active { box-shadow: none; animation: pulse 1.4s ease-in-out infinite; }
 
+  /* Refresh runs: a refused start, and one card per run (about six before it scrolls). */
+  .run-start-note {
+    margin: 12px 20px 0; padding: 10px 12px; border-radius: 10px;
+    background: var(--err-soft); border: 1px solid var(--err-line); color: var(--err); font-size: 13px;
+  }
+  .run-start-note[hidden] { display: none; }
+  .run-list {
+    display: flex; flex-direction: column; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--line);
+    max-height: 386px; overflow-y: auto; flex: none;
+  }
+  .run-list:empty { display: none; }
+  .run-card {
+    display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; padding: 8px 12px; text-align: left;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-ctl);
+    font: inherit; font-size: 13px; color: var(--ink); cursor: pointer;
+  }
+  .run-card:hover { border-color: var(--line-strong); }
+  .run-card[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .run-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .run-card-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-card-status { flex: none; color: var(--ink-2); }
+  .run-card-status.done { color: var(--ok); }
+  .run-card-status.failed { color: var(--err); }
+  .run-card-time { flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .run-card .dot { width: 10px; height: 10px; border-width: 2px; }
+  .run-card .dot.done::after, .run-card .dot.failed::after { display: none; }
+  .run-card .dot.active { box-shadow: none; animation: pulse 1.4s ease-in-out infinite; }
+  .run-card-models { color: var(--ink-2); padding-left: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .partition-state {
     padding: 14px 20px; border-bottom: 1px solid var(--line);
     font-size: 13px; line-height: 1.75; color: var(--ink-2); background: var(--sunken);
@@ -536,6 +584,67 @@
   .rebind-summary-actions .stop { background: var(--surface); border: 1px solid var(--line-strong); color: var(--ink); }
   .rebind-summary-actions .stop:hover { border-color: var(--ink-3); }
   .rebind-summary-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* ---------- Deploy ---------- */
+  #deployPath { font-family: var(--mono); font-size: 12.5px; }
+  #controlsDeploy .pipeline { flex: 1 1 100%; }
+  #btnDeployPrepare { margin-left: auto; }
+  .deploy-env {
+    display: flex; align-items: center; gap: 10px; margin: 12px 20px 0; padding: 9px 12px;
+    border-radius: 10px; font-size: 13px; line-height: 1.45;
+    background: var(--sunken); border: 1px solid var(--line); color: var(--ink-2);
+  }
+  .deploy-env.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); }
+  .deploy-env.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+  .deploy-env button {
+    margin-left: auto; flex: none; height: 30px; padding: 0 12px; border-radius: var(--r-ctl);
+    border: 1px solid currentColor; background: var(--surface); color: inherit; font-size: 12.5px; font-weight: 600;
+  }
+  .deploy-output { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+  .deploy-note { margin: 10px 20px 0; font-size: 13px; color: var(--ink-2); }
+  .deploy-note:empty { display: none; }
+  .deploy-note.warn { color: var(--warn); }
+  .deploy-note.error { color: var(--err); }
+  .deploy-plan { padding: 6px 20px 14px; font-size: 13px; }
+  .deploy-plan:empty { display: none; }
+  .deploy-plan h4 {
+    margin: 14px 0 4px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em;
+    text-transform: uppercase; color: var(--ink-3);
+  }
+  .deploy-target { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; }
+  .deploy-target strong { font-size: 14px; }
+  .deploy-plan .mono { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); overflow-wrap: anywhere; }
+  .deploy-table { width: 100%; border-collapse: collapse; }
+  .deploy-table th, .deploy-table td { padding: 6px 8px 6px 0; text-align: left; vertical-align: top; border-top: 1px solid var(--line); }
+  .deploy-table th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+  .deploy-table td .sub { display: block; font-size: 12px; color: var(--ink-2); }
+  .deploy-table select {
+    width: 100%; min-width: 160px; height: 32px; padding: 0 8px; border-radius: var(--r-ctl);
+    border: 1px solid var(--line-strong); background: var(--surface); font-size: 13px;
+  }
+  .deploy-table select.needs-choice { border-color: var(--err); box-shadow: 0 0 0 3px rgba(194,58,46,0.12); }
+  .tag {
+    display: inline-block; padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+    font-size: 12px; font-weight: 600; background: var(--sunken); border: 1px solid var(--line); color: var(--ink-2);
+  }
+  .tag.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok); }
+  .tag.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+  .tag.err { background: var(--err-soft); border-color: var(--err-line); color: var(--err); }
+  .deploy-list { margin: 10px 0 0; padding: 10px 12px 10px 28px; border-radius: 10px; font-size: 13px; line-height: 1.5; }
+  .deploy-list.blockers { background: var(--err-soft); border: 1px solid var(--err-line); color: var(--err); }
+  .deploy-list.warnings { background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn); }
+  .deploy-workflows { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 24px 0; }
+  .deploy-workflows button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  #btnPromotePublished[hidden], #promotionRecovery[hidden], #promotionDataflowNotice[hidden] { display: none; }
+  #promotionDataflowNotice {
+    display: inline-block; margin: 4px 0 0; padding: 2px 8px; border-radius: 8px;
+    background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn); font-size: 12px;
+  }
+  .promotion-connected-choice { display: inline-flex; align-items: center; gap: 6px; }
+  #promotionNoteText { min-height: 74px; }
+  #promotionConfirmFields { padding: 4px 20px 14px; }
+  #promotionConfirmFields .btn { margin-top: 10px; }
+  #logsDeploy { height: 220px; min-height: 120px; flex: none; border-top: 1px solid var(--line); }
 
   /* ---------- Modals ---------- */
   .modal-overlay {
@@ -618,9 +727,16 @@
       <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18"/><path d="M3 15h18"/><path d="M9 4v16"/></svg>
       Partition
     </button>
-    <button class="tab-pill rebind" id="pillRebind" role="tab" onclick="switchTab('rebind')">
-      <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
-      Rebind
+    <button class="tab-pill deploy" id="pillDeploy" role="tab" onclick="switchTab(deployMode)">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"/></svg>
+      Deploy
+    </button>
+  </div>
+
+  <div class="mode-switch" id="deployModeSwitch" role="tablist" aria-label="Deploy or manual rebind" style="display:none;">
+    <button class="mode-pill" id="modeDeploy" role="tab" onclick="switchTab('deploy')" title="Publish a PBIP folder with fabric-cicd; the folder is not changed">Deploy</button>
+    <button class="mode-pill" id="modeRebind" role="tab" onclick="switchTab('rebind')" title="Replace GUIDs in the PBIP folder itself with saved old and new pairs (the former Rebind tab)">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>Manual rebind
     </button>
   </div>
 
@@ -629,10 +745,22 @@
   <div class="profile-list" id="profileList"></div>
   <div class="profile-list" id="partitionRefreshProfileList" style="display:none;"></div>
   <div class="profile-list" id="rebindProfileList" style="display:none;"></div>
+  <div class="profile-list" id="deployProfileList" style="display:none;"></div>
+
+  <div class="sidebar-rebind-info" id="deployInfo" style="display:none;">
+    <h4>How Deploy works</h4>
+    <p>Deploy publishes the semantic model and report of a local PBIP folder to a workspace with Microsoft's <code>fabric-cicd</code>.</p>
+    <ol>
+      <li>Choose the folder and the target workspace.</li>
+      <li>Click <strong>Prepare</strong>: dataflows are matched by name in the target. Nothing changes.</li>
+      <li>Optionally <strong>Check</strong>, then <strong>Deploy</strong>.</li>
+    </ol>
+    <p class="note">The folder is never changed: IDs are replaced in a temporary copy. To change the folder itself with your own GUID pairs, use <strong>Manual rebind</strong> above.</p>
+  </div>
 
   <div class="sidebar-rebind-info" id="rebindInfo" style="display:none;">
-    <h4>How Rebind works</h4>
-    <p>Rebind replaces workspace, dataflow and dataset GUIDs in every <code>.tmdl</code> and <code>.json</code> file of a local PBIP report folder.</p>
+    <h4>How manual rebind works</h4>
+    <p>Manual rebind (the former Rebind tab) replaces workspace, dataflow and dataset GUIDs in every <code>.tmdl</code> and <code>.json</code> file of a local PBIP report folder, using the old and new pairs you enter.</p>
     <ol>
       <li>Enter the old and new GUID pairs.</li>
       <li>Click <strong>Scan</strong> to see what would change. Nothing is written.</li>
@@ -653,10 +781,14 @@
     <button class="primary" onclick="openNewRebindProfile()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New profile</button>
     <button class="danger" onclick="deleteRebindProfile()" id="btnDeleteRebind" disabled>Delete</button>
   </div>
+  <div class="sidebar-actions" id="deploySidebarActions" style="display:none;">
+    <button class="primary" onclick="openNewDeployProfile()"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New profile</button>
+    <button class="danger" onclick="deleteDeployProfile()" id="btnDeleteDeploy" disabled>Delete</button>
+  </div>
 
   <div class="sidebar-foot">
     <span>&copy; Alex Paraschakis</span>
-    <button class="version-pill" onclick="openVersion()" title="Версии и изменения">v0.5.0</button>
+    <button class="version-pill" onclick="openVersion()" title="Версии и изменения">v0.7.0</button>
   </div>
 </aside>
 
@@ -666,6 +798,7 @@
     <div class="title-block">
       <h2 id="pageTitle">Select or create a profile</h2>
       <p class="subtitle" id="sidebarSubtitle">Chained dataflow(s) → semantic model(s)</p>
+      <p id="promotionDataflowNotice" hidden>Dataflows are currently unsupported</p>
     </div>
     <div class="header-meta">
       <span class="status-badge" id="authBadge">Checking sign-in</span>
@@ -676,7 +809,7 @@
 
   <div class="auth-banner" id="authBanner" role="status">
     <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-    <span id="authMessage">Refresh and Partition Refresh need sign-in (device code or this PC's certificate). Rebind does not.</span>
+    <span id="authMessage">Refresh, Partition Refresh and Deploy need sign-in (device code or this PC's certificate). Rebind does not.</span>
     <button id="btnAuth" onclick="authenticateRefresh()">Authenticate for Refresh</button>
   </div>
 
@@ -734,6 +867,13 @@
               <input type="checkbox" id="emailDryRun">
               <span><strong>Dry run.</strong> Preview the email in the log without sending it.</span>
             </label>
+            <label for="baselineRunsBack" class="sub-label">Compare with</label>
+            <select id="baselineRunsBack" aria-describedby="baselineRunsBackHint">
+              <option value="0">This refresh's starting point (data just before it)</option>
+              <option value="1">The previous run of each model</option>
+              <option value="2">The run before the previous one</option>
+            </select>
+            <span class="hint" id="baselineRunsBackHint">What the validation in the email compares the refreshed data with. After a Deploy, pick an earlier run to see what the deployment changed. A run counts only if it refreshed the model, its checks ran, and it did not fail validation; if there are too few, the email says so and uses the starting point.</span>
           </div>
         </div>
         <details class="advanced" id="refreshAdvanced">
@@ -838,6 +978,69 @@
           <button class="btn btn-save" onclick="saveRebindProfile()">Save Profile</button>
         </div>
       </div>
+
+      <div class="deploy-workflows" id="deployWorkflows" style="display:none;">
+        <button type="button" class="btn btn-save" id="selectPublishWorkflow" aria-pressed="true" onclick="setDeployWorkflow('publish')">Publish with rebind</button>
+        <button type="button" class="btn btn-save" id="selectPromotionWorkflow" aria-pressed="false" onclick="openPromotion()">Deploy</button>
+      </div>
+      <div class="form-area" id="formPromotion" style="display:none;">
+        <div class="form-group full">
+          <label for="promotionTransition">Pipeline and stages</label>
+          <select id="promotionTransition" onchange="loadPromotionReports()"></select>
+        </div>
+        <div class="form-group full">
+          <label for="promotionReport">Source report or semantic model</label>
+          <select id="promotionReport" onchange="onPromotionReportChanged()"></select>
+        </div>
+        <div class="form-footer">
+          <button type="button" class="btn btn-save" id="btnPromotionPreview" onclick="previewPromotion()" disabled>Preview deployment</button>
+        </div>
+      </div>
+      <div class="form-area" id="formDeploy" style="display:none;">
+        <div class="form-group full">
+          <label for="deployProfileName">Profile name</label>
+          <input type="text" id="deployProfileName" placeholder="e.g. Sales Dashboard to DEV">
+          <span class="field-note">Optional. A profile remembers the folder, the workspace and your dataflow choices.</span>
+        </div>
+        <div class="form-group full">
+          <label for="deployPath">PBIP project folder</label>
+          <input type="text" id="deployPath" placeholder="C:\Projects\Sales Dashboard" spellcheck="false" oninput="onDeployInputChanged()">
+          <span class="field-note">The folder that holds the .pbip file and the .SemanticModel and .Report folders. It is only read.</span>
+        </div>
+        <div class="form-group full">
+          <label for="dwsPickerInput">Target workspace</label>
+          <span class="hint">Where the semantic model and report are published. Dataflows are looked up here by name.</span>
+          <div class="picker">
+            <input type="text" class="picker-input" id="dwsPickerInput" role="combobox" aria-expanded="false" aria-controls="dwsPickerList" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search workspaces" onfocus="pickerOpen('dws')" oninput="pickerFilter('dws')" onkeydown="pickerKey(event,'dws')" onblur="pickerBlur('dws')">
+            <ul class="picker-list" id="dwsPickerList" role="listbox" aria-label="Workspaces" hidden></ul>
+          </div>
+        </div>
+        <div class="form-section">
+          <div class="form-group">
+            <span class="label">Items to publish</span>
+            <label class="check-row">
+              <input type="checkbox" id="deployItemModel" checked onchange="onDeployInputChanged()">
+              <span><strong>Semantic model.</strong> Creates it, or updates the model with the same name in the target.</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="deployItemReport" checked onchange="onDeployInputChanged()">
+              <span><strong>Report.</strong> Connected to the deployed model in the target workspace.</span>
+            </label>
+          </div>
+        </div>
+        <details class="advanced" id="deployAdvanced">
+          <summary>IDs <span class="summary-note">For pasting GUIDs</span></summary>
+          <div class="advanced-body">
+            <div class="form-group">
+              <label for="deployWorkspaceId">Target workspace ID</label>
+              <input type="text" id="deployWorkspaceId" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" spellcheck="false" oninput="onDeployWorkspaceIdTyped()" style="font-family: var(--mono); font-size: 12.5px;">
+            </div>
+          </div>
+        </details>
+        <div class="form-footer">
+          <button class="btn btn-save" onclick="saveDeployProfile()">Save Profile</button>
+        </div>
+      </div>
     </section>
 
     <!-- Run -->
@@ -852,6 +1055,8 @@
           <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg>Start Refresh
         </button>
       </div>
+      <div class="run-start-note" id="refreshStartNote" role="alert" hidden></div>
+      <div class="run-list" id="refreshRunList" role="list" aria-label="Refresh runs"></div>
       <div class="email-warning" id="emailWarning"></div>
       <div class="refresh-item-status" id="semanticStatusList"></div>
 
@@ -875,6 +1080,67 @@
         </ol>
         <button class="btn btn-rebind" id="btnScan" onclick="startScan()" disabled>Scan</button>
         <button class="btn btn-save" id="btnApply" onclick="startApply()" disabled>Apply</button>
+      </div>
+
+      <div class="controls" id="controlsDeploy" style="display:none;">
+        <ol class="pipeline" aria-label="Deploy progress">
+          <li class="progress-step"><span class="dot" id="dotDeployPrepare"></span>Prepare</li>
+          <li class="pipe-link" aria-hidden="true"></li>
+          <li class="progress-step"><span class="dot" id="dotDeployCopy"></span>Copy</li>
+          <li class="pipe-link" aria-hidden="true"></li>
+          <li class="progress-step"><span class="dot" id="dotDeployPublish"></span><span id="dotDeployPublishLabel">Publish</span></li>
+        </ol>
+        <button class="btn btn-save" id="btnDeployPrepare" onclick="prepareDeploy(true)" disabled>Prepare</button>
+        <button class="btn btn-save" id="btnDeployCheck" onclick="runDeploy(true)" disabled title="Runs fabric-cicd against the target without publishing">Check</button>
+        <button class="btn btn-start" id="btnDeployRun" onclick="runDeploy(false)" disabled>
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 8 5-5 5 5"/></svg>Deploy
+        </button>
+      </div>
+      <div class="deploy-env" id="deployEnv" style="display:none;"></div>
+      <div class="deploy-output" id="deployOutput" style="display:none;">
+        <div id="publishOutput" style="display:contents;">
+        <p class="deploy-note" id="deployNote" role="status" aria-live="polite"></p>
+        <section class="rebind-summary" id="deploySummary" aria-live="polite">
+          <div class="rebind-summary-header">
+            <div class="rebind-summary-icon" id="deploySummaryIcon"></div>
+            <div>
+              <h3 id="deploySummaryTitle"></h3>
+              <div class="rebind-summary-message" id="deploySummaryMessage"></div>
+            </div>
+          </div>
+          <div class="rebind-summary-details" id="deploySummaryDetails"></div>
+          <div class="rebind-summary-actions">
+            <button type="button" class="btn btn-save" id="btnPromotePublished" onclick="openPromotion(deployPublishedItem)" hidden>Deploy published item</button>
+          </div>
+        </section>
+        <div class="deploy-plan" id="deployPlan"></div>
+        <div class="logs" id="logsDeploy">
+          <div class="empty-state"><span>Prepare shows the plan. The Check and Deploy log appears here.</span></div>
+        </div>
+        </div>
+        <div id="promotionOutput" style="display:none;">
+          <p class="deploy-note" id="promotionMessage" role="status" aria-live="polite"></p>
+          <section class="rebind-summary" id="promotionStatus" aria-live="polite">
+            <div class="rebind-summary-header"><h3 id="promotionStatusTitle"></h3></div>
+            <div class="rebind-summary-message" id="promotionStatusMessage"></div>
+            <div class="form-group" id="promotionRecovery" hidden>
+              <label for="promotionHistoryId">Deployment ID from Fabric history</label>
+              <input id="promotionHistoryId" type="text" spellcheck="false">
+              <button type="button" class="btn btn-save" id="btnPromotionRecover" onclick="recoverPromotion()">Track this deployment</button>
+            </div>
+          </section>
+          <div class="deploy-plan" id="promotionPreview"></div>
+          <div class="deploy-plan" id="promotionDifferences" aria-live="polite"></div>
+          <div class="deploy-plan" id="promotionConnected"></div>
+          <div id="promotionConfirmFields" hidden>
+            <div class="form-group">
+              <label for="promotionNoteText">Deployment note (optional)</label>
+              <textarea id="promotionNoteText" maxlength="1024" rows="2"></textarea>
+              <span class="field-note">Up to 1,024 characters. The note appears in Fabric deployment history.</span>
+            </div>
+            <button type="button" class="btn btn-start" id="btnPromotionConfirm" onclick="confirmPromotion()" disabled>Confirm deployment</button>
+          </div>
+        </div>
       </div>
 
       <div class="logs" id="logsRefresh">
@@ -919,6 +1185,21 @@
 <div class="modal-overlay" id="modalVersion" role="dialog" aria-modal="true" aria-labelledby="modalVersionTitle">
   <div class="modal modal-wide">
     <h3 id="modalVersionTitle">Версии и изменения</h3>
+    <div class="changelog-entry">
+      <span class="ver">v0.7.0</span><span class="date">25 ноября 2026</span>
+      <ul>
+        <li>Rebind больше не отдельная вкладка: он открывается переключателем Manual rebind на вкладке Deploy. Профили, Scan и Apply работают как раньше</li>
+        <li>setup.bat сам ставит Python (если его нет) и fabric-cicd для вкладки Deploy</li>
+      </ul>
+    </div>
+    <div class="changelog-entry">
+      <span class="ver">v0.6.0</span><span class="date">25 ноября 2026</span>
+      <ul>
+        <li>Новая вкладка Deploy: публикация модели и отчета из PBIP-папки в рабочую область через Microsoft fabric-cicd</li>
+        <li>Dataflow в целевой рабочей области находятся по названию; GUID заменяются во временной копии, папка проекта не меняется</li>
+        <li>Check проверяет публикацию без изменений в службе</li>
+      </ul>
+    </div>
     <div class="changelog-entry">
       <span class="ver">v0.5.0</span><span class="date">21 сентября 2026</span>
       <ul>
@@ -969,10 +1250,12 @@
   <div class="modal modal-wide">
     <h3 id="modalHelpTitle">Справка</h3>
     <h4>Что это такое</h4>
-    <p>Панель управления для двух независимых операций с Power BI / Fabric:</p>
+    <p>Панель управления для четырех независимых операций с Power BI / Fabric. Вкладок три: Rebind открывается переключателем <strong>Manual rebind</strong> на вкладке Deploy.</p>
     <ul>
       <li><strong>Refresh</strong> - обновление нескольких Dataflow, затем нескольких семантических моделей через Power BI REST API. Модели запускаются только после успешного завершения всех dataflow. Флажок <strong>Model only</strong> обновляет только модели, без dataflow; он действует на один запуск и не сохраняется в профиле. Рабочие области, отчеты, модели и dataflow выбираются поиском по названию; при выборе отчета или модели ее dataflow добавляются сами (по lineage). GUID можно вставить в свернутом разделе <strong>IDs and manual entry</strong>.</li>
-      <li><strong>Rebind</strong> - замена GUID рабочих областей и dataflow в исходном коде PBIP-проекта. Сканирует <code>.tmdl</code> файлы семантической модели, находит старые GUID, заменяет на новые, и проверяет результат.</li>
+      <li><strong>Partition</strong> - Enhanced Refresh точно названных партиций одной таблицы одной модели (полное транзакционное обновление). Нужна емкость Premium, PPU или Embedded. Статус и история только читаются, запрос никогда не отправляется повторно.</li>
+      <li><strong>Rebind</strong> (вкладка Deploy, переключатель <strong>Manual rebind</strong>) - замена GUID рабочих областей и dataflow в самой PBIP-папке по вашим парам старых и новых GUID. Сканирует <code>.tmdl</code> и <code>.json</code> файлы, находит старые GUID, заменяет на новые и проверяет результат. Сохраненные профили Rebind остаются на месте.</li>
+      <li><strong>Deploy</strong> включает два режима. <strong>Publish with rebind</strong> публикует локальный PBIP через <code>fabric-cicd</code> с заменой GUID во временной копии. <strong>Deploy</strong> развертывает уже опубликованные отчеты и семантические модели между этапами конвейера Fabric.</li>
     </ul>
 
     <h4>Вкладка Refresh</h4>
@@ -983,18 +1266,32 @@
       <li>После успешного завершения всех dataflow - параллельный запуск всех семантических моделей</li>
       <li>Каждая модель показывает собственный статус; ошибка одной не отменяет остальные</li>
       <li>Если заполнено Notify colleagues, после цепочки отправляется одно итоговое письмо через Power Automate</li>
+      <li><strong>Compare with</strong> выбирает, с чем проверка в письме сравнивает данные: с состоянием перед этим обновлением (по умолчанию), с предыдущим запуском или с запуском перед ним. Полезно после Deploy: так видно, что изменило развертывание. Если подходящих прошлых запусков нет, письмо скажет об этом</li>
       <li>Прогресс отображается точками: синяя = в процессе, зеленая = готово, красная = ошибка</li>
     </ul>
     <p><strong>Что нужно:</strong> доступ к рабочей области Power BI / Fabric (роль Member или выше), установленный модуль MSAL.PS.</p>
     <p><strong>Тайминги:</strong> статус dataflow и каждой семантической модели проверяется каждые <strong>30 секунд</strong>. Максимальное общее время ожидания - <strong>11 часов</strong>. Если за это время обновление не завершилось - таймаут и ошибка. Сами операции выполняются на стороне Fabric, так что время зависит от объема данных и загрузки capacity.</p>
 
-    <h4>Вкладка Rebind</h4>
+    <h4>Rebind (Deploy - Manual rebind)</h4>
+    <p>Откройте вкладку Deploy и нажмите <strong>Manual rebind</strong> под вкладками; <strong>Deploy</strong> рядом возвращает к публикации. Слева появляются профили Rebind. В отличие от Deploy, Rebind меняет файлы самой папки.</p>
     <p><strong>Двухшаговый процесс:</strong></p>
     <ul>
       <li><strong>Scan</strong> (только чтение) - находит все вхождения старых GUID в <code>.tmdl</code> и <code>.json</code> файлах. Показывает контекст для каждого совпадения. <em>Не изменяет проект.</em></li>
       <li><strong>Apply</strong> (замена + проверка) - заменяет старые GUID на новые во всех затронутых файлах, затем проверяет, что старых GUID не осталось.</li>
     </ul>
     <p><strong>Важно:</strong> после Scan просмотрите отдельное понятное резюме под техническим логом и выберите, продолжить Apply или остановиться. Изменения применяются на месте - убедитесь, что проект под версионным контролем.</p>
+
+    <h4>Вкладка Deploy: Publish with rebind</h4>
+    <ul>
+      <li><strong>Prepare</strong> (только чтение) - читает папку и рабочие области и показывает план: что будет создано или обновлено, какие рабочие области и dataflow заменяются и на что. Исходную рабочую область можно оставить (общая рабочая область); dataflow без пары выбирается вручную.</li>
+      <li><strong>Check</strong> - fabric-cicd читает целевую рабочую область и временную копию. Ничего не публикуется.</li>
+      <li><strong>Deploy</strong> - после подтверждения публикует временную копию. Папки рабочей области не меняются, ничего не удаляется.</li>
+    </ul>
+    <p><strong>Что нужно:</strong> вход, как для Refresh; роль Contributor в целевой рабочей области; Python с fabric-cicd (их ставит <code>setup.bat</code> для текущего пользователя). После Deploy обновите модель на вкладке Refresh; для новой модели задайте учетные данные источников в службе Power BI.</p>
+
+    <h4>Вкладка Deploy: развертывание через Fabric</h4>
+    <p>Откройте <strong>Deploy</strong>, выберите переход Development → Test или Test → Production и выберите опубликованный отчет или семантическую модель. При выборе отчета его связанную модель можно добавить в тот же запуск. Просмотрите, что будет создано или обновлено, и нажмите <strong>Confirm deployment</strong>.</p>
+    <p><strong>Dataflows are currently unsupported.</strong> Список upstream dataflow в предпросмотре показывает источники модели. Для развертывания dataflow используйте конвейер развертывания в Power BI Service.</p>
 
     <h4>Аутентификация</h4>
     <p>Сервер и окно панели запускаются без входа. Для Refresh есть два равноправных способа входа. По умолчанию используется device code; сертификат <code>setup.bat</code> предлагает только там, где он уже настроен:</p>
@@ -1003,7 +1300,7 @@
       <li><strong>Сертификат (service principal)</strong> - для компьютеров, где обновления идут без участия человека. Настраивается отдельно: сертификат с закрытым ключом в хранилище пользователя и переменные <code>POWERBI_REFRESH_TENANT_ID</code>, <code>POWERBI_REFRESH_CLIENT_ID</code>, <code>POWERBI_REFRESH_CERT_THUMBPRINT</code>. Если он уже работает на компьютере, <code>setup.bat</code> предлагает использовать его; сам setup сертификаты не создает. Вход не нужен</li>
     </ul>
     <p>Если заданы переменные сертификата, используется сертификат, иначе device code; <code>POWERBI_REFRESH_AUTH_MODE</code> задает способ явно. <code>setup.bat -CheckOnly</code> проверяет готовность, ничего не меняя.</p>
-    <p>Вкладка <strong>Rebind не требует аутентификации или MSAL.PS</strong> - она работает только с локальными файлами.</p>
+    <p>Вкладка <strong>Rebind не требует аутентификации или MSAL.PS</strong> - она работает только с локальными файлами. Partition и Deploy используют тот же вход, что и Refresh.</p>
 
     <h4>Где что лежит</h4>
     <ul>
@@ -1014,7 +1311,8 @@
       <li><code>index.html</code> - веб-интерфейс</li>
       <li><code>profiles.json</code> - сохраненные профили Refresh</li>
       <li><code>rebind-profiles.json</code> - сохраненные профили Rebind</li>
-      <li><code>runtime\</code> - общий движок обновления (тот же, что у Claude-скилла)</li>
+      <li><code>deploy-profiles.json</code> - сохраненные профили Deploy</li>
+      <li><code>runtime\</code> - общий движок обновления (тот же, что у Claude-скилла), Rebind и Deploy</li>
       <li><code>validation\</code> - проверки до и после обновления и письмо о результате</li>
       <li><code>logs/</code> - папка с логами ошибок</li>
     </ul>
@@ -1023,10 +1321,13 @@
     <ul>
       <li><strong>Браузер открывается, но страница не грузится</strong> - подождите 5 секунд, обновите страницу</li>
       <li><strong>«Not Authenticated» после входа</strong> - закройте окно панели и запустите ярлык заново; <code>setup.bat -CheckOnly</code> покажет причину</li>
-      <li><strong>«Not Authenticated» на вкладке Rebind</strong> - нормально, Rebind не требует аутентификации</li>
+      <li><strong>«Not Authenticated» в режиме Manual rebind</strong> - нормально, Rebind не требует аутентификации</li>
+      <li><strong>Где вкладка Rebind?</strong> - на вкладке Deploy, переключатель <strong>Manual rebind</strong> под вкладками</li>
       <li><strong>Ошибка «Dataflow refresh FAILED»</strong> - проверьте роль в рабочей области (нужен Member или выше)</li>
-      <li><strong>Rebind: кнопка Apply неактивна</strong> - сначала выполните Scan и дождитесь «SCAN COMPLETE» в логах</li>
-      <li><strong>Refresh: статус «Starting...» и ничего не происходит</strong> - проверьте <code>logs\worker-start.log</code></li>
+      <li><strong>Rebind: кнопка Apply неактивна</strong> - сначала выполните Scan и выберите «Continue with Apply» в резюме под логом</li>
+      <li><strong>Refresh: статус «Starting...» и ничего не происходит</strong> - проверьте <code>logs\refresh-worker-errors.log</code></li>
+      <li><strong>Deploy: в рабочей области у модели и отчета прежняя дата</strong> - это дата последнего обновления данных, а не публикации; dataflow Deploy не публикует. Обновите модель на вкладке Refresh</li>
+      <li><strong>Deploy: «Deploy needs Python with fabric-cicd»</strong> - запустите <code>setup.bat</code> еще раз (он назовет причину, если установка не прошла) и нажмите Check again</li>
       <li><strong>Порт 8765 занят</strong> - закройте другие экземпляры сервера</li>
     </ul>
     <div class="btn-row">
@@ -1058,7 +1359,18 @@ let profiles = [];
 let selectedId = null;
 let pollingTimer = null;
 let workerSeenRunning = false;
+// Refresh runs: the list from /api/refresh/runs, the run whose log is shown, and whether
+// that run has reached a final state (its status is then not fetched again).
+let refreshRuns = [];
+let selectedRunId = null;
+let selectedRunDone = false;
+let refreshSignedIn = false;
+let resolvingMissingRun = false;
+let lastRunListHtml = '';
 let currentTab = 'refresh';
+// The Deploy tab has two modes: 'deploy' (fabric-cicd) and 'rebind' (the former Rebind tab,
+// which edits the folder in place). The Deploy pill reopens whichever mode was used last.
+let deployMode = 'deploy';
 let dataflows = [];   // array of {id, value} for multi-dataflow
 let semanticModels = []; // array of {id, workspaceId, datasetId}
 let mappings = [];
@@ -1107,6 +1419,7 @@ async function init() {
   renderSemanticModelList();
 
   await loadProfiles();
+  await loadRefreshRuns({ resume: true });
   await loadPartitionRefreshProfiles();
   // Restore rebind state
   const savedMappings = localStorage.getItem('rebind-mappings');
@@ -1117,9 +1430,13 @@ async function init() {
   const savedPath = localStorage.getItem('rebind-path');
   if (savedPath) { document.getElementById('reportPath').value = savedPath; }
   await loadRebindProfiles();
+  await loadDeployProfiles();
+  restoreDeployForm();
 
+  const lastMode = localStorage.getItem('deploy-mode');
+  if (lastMode === 'deploy' || lastMode === 'rebind') deployMode = lastMode;
   const lastTab = localStorage.getItem('dashboard-tab') || 'refresh';
-  if (['refresh', 'partition-refresh', 'rebind'].includes(lastTab)) switchTabSilent(lastTab);
+  if (['refresh', 'partition-refresh', 'rebind', 'deploy'].includes(lastTab)) switchTabSilent(lastTab);
 
   const lastSelected = localStorage.getItem('refresh-dashboard-selected');
   if (lastSelected && profiles.find(p => p.name === lastSelected)) {
@@ -1132,6 +1449,10 @@ async function init() {
   }
   const lastPartition = localStorage.getItem('partition-refresh-selected');
   if (lastPartition && partitionRefreshProfiles.find(p => p.name === lastPartition)) selectPartitionRefreshProfile(lastPartition);
+  const lastDeploy = localStorage.getItem('deploy-selected');
+  if (lastDeploy && deployProfiles.find(p => p.name === lastDeploy)) selectDeployProfile(lastDeploy);
+  attachRunningDeploy();
+  attachPromotion();
   pollPartitionRefreshStatus();
   renderMappingList();
   updateTabUI();
@@ -1152,6 +1473,7 @@ async function checkAuth() {
       badge.textContent = data.authMode === 'service-principal' ? 'Signed in (certificate)' : 'Signed in (device code)';
       badge.className = 'status-badge done';
       banner.style.display = 'none';
+      refreshSignedIn = true;
       document.getElementById('btnStart').disabled = false;
       // Names for saved profiles and rows that only hold IDs (one request, read-only).
       scheduleNameLookup();
@@ -1167,11 +1489,12 @@ async function checkAuth() {
         authButton.disabled = false;
         authButton.textContent = 'Try the certificate again';
       } else {
-        message.textContent = 'Refresh and Partition Refresh need sign-in. This PC uses device code: you sign in with your own account. Rebind does not need sign-in.';
+        message.textContent = 'Refresh, Partition Refresh and Deploy need sign-in. This PC uses device code: you sign in with your own account. Rebind does not need sign-in.';
         authButton.disabled = false;
         authButton.textContent = 'Authenticate for Refresh';
       }
       banner.style.display = (currentTab === 'rebind') ? 'none' : 'flex';
+      refreshSignedIn = false;
       document.getElementById('btnStart').disabled = true;
     }
   } catch(e) {
@@ -1224,23 +1547,40 @@ function switchTabSilent(tab) {
 function updateTabUI() {
   const pillR = document.getElementById('pillRefresh');
   const pillP = document.getElementById('pillPartitionRefresh');
-  const pillB = document.getElementById('pillRebind');
+  const pillD = document.getElementById('pillDeploy');
+  const onDeployTab = currentTab === 'deploy' || currentTab === 'rebind';
+  if (onDeployTab && deployMode !== currentTab) {
+    deployMode = currentTab;
+    localStorage.setItem('deploy-mode', deployMode);
+  }
   pillR.classList.toggle('active', currentTab === 'refresh');
   pillP.classList.toggle('active', currentTab === 'partition-refresh');
-  pillB.classList.toggle('active', currentTab === 'rebind');
+  pillD.classList.toggle('active', onDeployTab);
+  document.getElementById('deployModeSwitch').style.display = onDeployTab ? '' : 'none';
+  const modeDeploy = document.getElementById('modeDeploy');
+  const modeRebind = document.getElementById('modeRebind');
+  modeDeploy.classList.toggle('active', currentTab === 'deploy');
+  modeRebind.classList.toggle('active', currentTab === 'rebind');
+  modeDeploy.setAttribute('aria-selected', currentTab === 'deploy' ? 'true' : 'false');
+  modeRebind.setAttribute('aria-selected', currentTab === 'rebind' ? 'true' : 'false');
 
   document.getElementById('profileList').style.display = currentTab === 'refresh' ? '' : 'none';
   document.getElementById('partitionRefreshProfileList').style.display = currentTab === 'partition-refresh' ? '' : 'none';
   document.getElementById('rebindProfileList').style.display = currentTab === 'rebind' ? '' : 'none';
+  document.getElementById('deployProfileList').style.display = currentTab === 'deploy' ? '' : 'none';
   document.getElementById('rebindInfo').style.display = currentTab === 'rebind' ? '' : 'none';
+  document.getElementById('deployInfo').style.display = currentTab === 'deploy' ? '' : 'none';
   document.getElementById('sidebarActions').style.display = currentTab === 'refresh' ? '' : 'none';
   document.getElementById('partitionRefreshSidebarActions').style.display = currentTab === 'partition-refresh' ? '' : 'none';
   document.getElementById('rebindSidebarActions').style.display = currentTab === 'rebind' ? '' : 'none';
+  document.getElementById('deploySidebarActions').style.display = currentTab === 'deploy' ? '' : 'none';
 
   document.getElementById('formRefresh').style.display = currentTab === 'refresh' ? '' : 'none';
   document.getElementById('formPartitionRefresh').style.display = currentTab === 'partition-refresh' ? '' : 'none';
   document.getElementById('formRebind').style.display = currentTab === 'rebind' ? '' : 'none';
   document.getElementById('controlsRefresh').style.display = currentTab === 'refresh' ? '' : 'none';
+  document.getElementById('refreshStartNote').style.display = currentTab === 'refresh' ? '' : 'none';
+  document.getElementById('refreshRunList').style.display = currentTab === 'refresh' ? '' : 'none';
   document.getElementById('controlsPartitionRefresh').style.display = currentTab === 'partition-refresh' ? '' : 'none';
   document.getElementById('controlsRebind').style.display = currentTab === 'rebind' ? '' : 'none';
   document.getElementById('partitionRefreshState').style.display = currentTab === 'partition-refresh' ? '' : 'none';
@@ -1249,6 +1589,8 @@ function updateTabUI() {
   document.getElementById('logsRefresh').style.display = currentTab === 'refresh' ? '' : 'none';
   document.getElementById('logsPartitionRefresh').style.display = currentTab === 'partition-refresh' ? '' : 'none';
   document.getElementById('rebindOutput').style.display = currentTab === 'rebind' ? '' : 'none';
+  document.getElementById('deployOutput').style.display = currentTab === 'deploy' ? '' : 'none';
+  renderDeployWorkflow();
   document.getElementById('semanticStatusList').style.display = currentTab === 'refresh' ? '' : 'none';
   const refreshEmailWarning = document.getElementById('emailWarning');
   refreshEmailWarning.style.display = currentTab === 'refresh' && refreshEmailWarning.textContent ? 'block' : 'none';
@@ -1277,10 +1619,16 @@ function updateTabUI() {
     renderDfList();
     renderSemanticModelList();
   } else if (currentTab === 'rebind') {
-    document.getElementById('sidebarSubtitle').textContent = 'GUID replacement in PBIP projects';
-    document.getElementById('pageTitle').textContent = 'PBIP Rebind';
+    document.getElementById('sidebarSubtitle').textContent = 'Deploy: manual GUID replacement in the PBIP folder itself';
+    document.getElementById('pageTitle').textContent = 'Manual rebind';
     renderRebindProfileList();
     updateRebindButtons();
+  } else if (currentTab === 'deploy') {
+    if (promotionState && promotionState.running) deployWorkflow = 'promote';
+    setDeployWorkflow(deployWorkflow);
+    document.getElementById('pageTitle').textContent = (selectedDeployId && selectedDeployId !== -1) ? selectedDeployId : 'PBIP Deploy';
+    renderDeployProfileList();
+    updateDeployButtons();
   }
 }
 
@@ -1391,8 +1739,21 @@ function buildRefreshProfile(name, emailResult, modelResult) {
         row.workspaceName || catalogNames.workspaces[m.WorkspaceId.toLowerCase()] || '');
     }),
     NotifyEmails: emailResult.addresses.join(', '),
-    EmailDryRun: document.getElementById('emailDryRun').checked
+    EmailDryRun: document.getElementById('emailDryRun').checked,
+    BaselineRunsBack: baselineRunsBackValue()
   };
+}
+
+// What validation compares with: 0 = this run's own pre-refresh snapshot, 1 = the previous
+// run, 2 = the run before it. Anything else reads as 0.
+function baselineRunsBackValue() {
+  const n = Number(document.getElementById('baselineRunsBack').value);
+  return n === 1 || n === 2 ? n : 0;
+}
+
+function setBaselineRunsBack(value) {
+  const n = Number(value);
+  document.getElementById('baselineRunsBack').value = String(n === 1 || n === 2 ? n : 0);
 }
 
 function selectProfile(name) {
@@ -1404,6 +1765,7 @@ function selectProfile(name) {
   rememberWorkspaceName(p.WorkspaceId, p.WorkspaceName);
   document.getElementById('notifyEmails').value = p.NotifyEmails || '';
   document.getElementById('emailDryRun').checked = p.EmailDryRun === true;
+  setBaselineRunsBack(p.BaselineRunsBack);
   // Model only is a one-run choice: never carried over to another profile.
   document.getElementById('modelOnly').checked = false;
   updateModelOnlyUI();
@@ -1518,6 +1880,7 @@ async function deleteProfile() {
   document.getElementById('workspaceId').value = '';
   document.getElementById('notifyEmails').value = '';
   document.getElementById('emailDryRun').checked = false;
+  setBaselineRunsBack(0);
   document.getElementById('modelOnly').checked = false;
   updateModelOnlyUI();
   validateNotifyEmails(false);
@@ -1668,7 +2031,7 @@ let catalogLookupFailed = false;
 let catalogNameLookupTimer = null;
 const PICKER_LIMIT = 200;
 const pickerStates = {};
-const pickerSelectedText = { ws: '', pws: '', pmodel: '' };
+const pickerSelectedText = { ws: '', pws: '', pmodel: '', dws: '' };
 
 function catalogKey(workspaceId, id) { return ((workspaceId || '') + '|' + (id || '')).toLowerCase(); }
 
@@ -1766,7 +2129,8 @@ const PICKERS = {
   model:  { input: 'modelPickerInput',  list: 'modelPickerList',  source: modelPickerItems,           pick: pickModel,              keepText: false },
   df:     { input: 'dfPickerInput',     list: 'dfPickerList',     source: dataflowPickerItems,        pick: pickDataflow,           keepText: false },
   pws:    { input: 'pwsPickerInput',    list: 'pwsPickerList',    source: workspacePickerItems,       pick: pickPartitionWorkspace, keepText: true },
-  pmodel: { input: 'pmodelPickerInput', list: 'pmodelPickerList', source: partitionModelPickerItems,  pick: pickPartitionModel,     keepText: true }
+  pmodel: { input: 'pmodelPickerInput', list: 'pmodelPickerList', source: partitionModelPickerItems,  pick: pickPartitionModel,     keepText: true },
+  dws:    { input: 'dwsPickerInput',    list: 'dwsPickerList',    source: workspacePickerItems,       pick: pickDeployWorkspace,    keepText: true }
 };
 
 function pickerState(key) {
@@ -2599,21 +2963,19 @@ async function startRefresh() {
   if (!modelResult.valid || modelResult.models.length === 0) return alert('Add at least one semantic model with valid workspace and dataset GUIDs.');
   if (!emailResult.valid) return alert('Correct the notification email addresses before starting.');
 
-  document.getElementById('btnStart').disabled = true;
-  workerSeenRunning = false;
-  setStatus('Starting...', 'running');
-  clearLogs();
-  resetDots();
-  document.getElementById('emailWarning').style.display = 'none';
-  document.getElementById('emailWarning').textContent = '';
-  renderSemanticModelStatus(modelResult.models.map(function(model) {
+  const modelRows = modelResult.models.map(function(model) {
     const row = semanticModels.find(function(r) { return sameGuid(r.workspaceId, model.WorkspaceId) && sameGuid(r.datasetId, model.DatasetId); }) || {};
     return { id: model.DatasetId, workspaceId: model.WorkspaceId, name: row.name || catalogNames.models[catalogKey(model.WorkspaceId, model.DatasetId)] || '', workspaceName: row.workspaceName || '', status: 'Pending' };
-  }));
-  // No local log line here: pollStatus appends the server's lines after the ones
-  // already shown, so an extra local line would hide the runner's first line.
-  if (modelOnly) setDataflowSkipped(true);
+  });
+  // The card's name: the profile name field (a chosen profile, or a name typed but not
+  // saved), else the first model's name. The card's second line shows the models.
+  const runName = (document.getElementById('profileName').value || '').trim() || modelRows[0].name || 'Unsaved run';
 
+  // Start stays available while other runs are live; it is disabled only while this
+  // request is in flight, so a double click starts one run.
+  const startButton = document.getElementById('btnStart');
+  startButton.disabled = true;
+  showRefreshStartNote('');
   try {
     const resp = await fetch(API + '/api/refresh/start', {
       method: 'POST',
@@ -2624,33 +2986,204 @@ async function startRefresh() {
         Dataflows: modelOnly ? [] : otherDfs,
         SemanticModels: modelResult.models,
         NotificationRecipients: emailResult.addresses,
-        EmailDryRun: document.getElementById('emailDryRun').checked
+        EmailDryRun: document.getElementById('emailDryRun').checked,
+        BaselineRunsBack: baselineRunsBackValue(),
+        RunName: runName
       })
     });
     const data = await resp.json();
     if (!data.ok) {
-      addLog('Failed to start: ' + (data.error || 'Unknown'), 'error');
-      setStatus('Failed', 'failed');
-      document.getElementById('btnStart').disabled = false;
+      // A refused start (a shared item, sign-in, invalid input) leaves the selected run's view as it is.
+      showRefreshStartNote(data.error || 'The refresh did not start.');
+      // A worker that failed to start leaves a failed run, so its card shows at once.
+      await pollRefreshRuns();
       return;
     }
+    if (isRefreshRunId(data.id)) {
+      selectedRunId = data.id;
+      rememberSelectedRun(data.id);
+      selectedRunDone = false;
+      workerSeenRunning = false;
+      setStatus('Starting...', 'running');
+      document.getElementById('logsRefresh').innerHTML = '';
+      resetDots();
+      document.getElementById('emailWarning').style.display = 'none';
+      document.getElementById('emailWarning').textContent = '';
+      renderSemanticModelStatus(modelRows);
+      // No local log line here: pollStatus appends the server's lines after the ones
+      // already shown, so an extra local line would hide the runner's first line.
+      if (modelOnly) setDataflowSkipped(true);
+    }
+    await pollRefreshRuns();
     startPolling();
   } catch(e) {
-    addLog('Connection error: ' + e.message, 'error');
-    setStatus('Error', 'failed');
-    document.getElementById('btnStart').disabled = false;
+    showRefreshStartNote('Connection error: ' + e.message);
+  } finally {
+    startButton.disabled = !refreshSignedIn;
   }
+}
+
+function isRefreshRunId(id) {
+  return typeof id === 'string' && /^\d{8}-\d{6}-[0-9a-f]{8}$/.test(id);
+}
+
+function rememberSelectedRun(id) {
+  try {
+    if (id) localStorage.setItem('refresh-selected-run', id);
+    else localStorage.removeItem('refresh-selected-run');
+  } catch (e) { /* the selection is then not kept across a reload */ }
+}
+
+function showRefreshStartNote(text) {
+  const note = document.getElementById('refreshStartNote');
+  note.textContent = text || '';
+  note.hidden = !text;
+}
+
+function formatRunTime(value) {
+  const date = new Date(value || '');
+  if (isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+
+function renderRefreshRunList(runs) {
+  // One card per run, newest first. Only entries with a valid run ID are drawn, so no
+  // unchecked text reaches the onclick; every other text is escaped.
+  const cards = [];
+  (runs || []).forEach(function(run) {
+    if (!run || !isRefreshRunId(run.id) || !run.status) return;
+    let word = 'Failed';
+    let wordClass = 'failed';
+    if (run.status.running) {
+      word = run.status.result === 'Starting' ? 'Starting' : 'Running';
+      wordClass = 'running';
+    } else if (run.status.result === 'Failed' || run.status.error) {
+      word = 'Failed';
+    } else if (run.status.result === 'Succeeded' || (run.status.dataflowStatus === 'Success' && run.status.datasetStatus === 'Completed')) {
+      word = run.status.emailWarning ? 'Done - email warning' : 'Done';
+      wordClass = 'done';
+    }
+    // A model-only run keeps its dataflow dot neutral, as the progress row does.
+    const dataflowsSkipped = run.dataflowCount === 0 && run.modelCount > 0;
+    const dataflowDot = dataflowsSkipped ? '' : dotClassFor(run.status.dataflowStatus);
+    const modelDot = dotClassFor(run.status.datasetStatus);
+    const selected = run.id === selectedRunId;
+    cards.push('<div role="listitem"><button type="button" class="run-card" data-run-id="' + run.id + '" aria-pressed="' + (selected ? 'true' : 'false') + '" onclick="selectRefreshRun(\'' + run.id + '\')">' +
+      '<span class="run-card-head">' +
+        '<span class="dot' + (dataflowDot ? ' ' + dataflowDot : '') + '" title="' + (dataflowsSkipped ? 'Dataflow (skipped)' : 'Dataflows') + '"></span>' +
+        '<span class="dot' + (modelDot ? ' ' + modelDot : '') + '" title="Semantic models"></span>' +
+        '<span class="run-card-name">' + escHtml(run.name) + '</span>' +
+        '<span class="run-card-status ' + wordClass + '">' + word + '</span>' +
+        '<span class="run-card-time">' + escHtml(formatRunTime(run.status.startTime)) + '</span>' +
+      '</span>' +
+      '<span class="run-card-models">' + escHtml(run.modelLabel) + '</span>' +
+      '</button></div>');
+  });
+  // Polling redraws the list every two seconds: an unchanged list is left alone, and a card
+  // that has keyboard focus gets it back after a redraw.
+  const html = cards.join('');
+  if (html === lastRunListHtml) return;
+  lastRunListHtml = html;
+  const list = document.getElementById('refreshRunList');
+  const active = document.activeElement;
+  const focusedRunId = active && active.classList && typeof active.classList.contains === 'function' && active.classList.contains('run-card') ? active.getAttribute('data-run-id') : null;
+  list.innerHTML = html;
+  if (isRefreshRunId(focusedRunId)) {
+    const card = list.querySelector('[data-run-id="' + focusedRunId + '"]');
+    if (card) card.focus();
+  }
+}
+
+async function pollRefreshRuns() {
+  // Reloads the run list and the cards. A failed request keeps the last list, so polling
+  // goes on while the server restarts.
+  try {
+    const resp = await fetch(API + '/api/refresh/runs');
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    refreshRuns = (Array.isArray(data.runs) ? data.runs : []).filter(function(run) { return run && isRefreshRunId(run.id) && run.status; });
+  } catch (e) {
+    return false;
+  }
+  renderRefreshRunList(refreshRuns);
+  return true;
+}
+
+async function loadRefreshRuns(options) {
+  // With resume (page load): select the remembered run if it is still listed, else the
+  // newest live run, else the newest run, and poll while any run is live.
+  if (!(await pollRefreshRuns())) return;
+  if (options && options.resume) {
+    let remembered = null;
+    try { remembered = localStorage.getItem('refresh-selected-run'); } catch (e) { remembered = null; }
+    const live = refreshRuns.find(function(run) { return run.live; });
+    const target = refreshRuns.some(function(run) { return run.id === remembered; }) ? remembered : (live ? live.id : (refreshRuns[0] ? refreshRuns[0].id : null));
+    if (target) await selectRefreshRun(target);
+    if (live) startPolling();
+  }
+}
+
+async function selectRefreshRun(id) {
+  if (!isRefreshRunId(id)) return;
+  selectedRunId = id;
+  rememberSelectedRun(id);
+  selectedRunDone = false;
+  workerSeenRunning = false;
+  showRefreshStartNote('');
+  // Nothing of the previous run stays on screen, also if this run's first status request
+  // is refused (pollStatus then changes nothing).
+  document.getElementById('logsRefresh').innerHTML = '';
+  resetDots();
+  setStatus('Loading...', '');
+  document.getElementById('emailWarning').style.display = 'none';
+  document.getElementById('emailWarning').textContent = '';
+  renderRefreshRunList(refreshRuns);
+  await pollStatus();
+}
+
+async function selectNewestRefreshRun(missingId) {
+  // The selected run is gone (pruned, or its folder deleted): show the newest run instead.
+  // Tried once: if that run is missing too, the selection is dropped rather than looping.
+  await pollRefreshRuns();
+  const next = resolvingMissingRun ? null : refreshRuns.find(function(run) { return run.id !== missingId; });
+  if (next) {
+    resolvingMissingRun = true;
+    try { await selectRefreshRun(next.id); } finally { resolvingMissingRun = false; }
+    return;
+  }
+  selectedRunId = null;
+  selectedRunDone = false;
+  rememberSelectedRun(null);
+  renderRefreshRunList(refreshRuns);
 }
 
 function startPolling() {
   if (pollingTimer) clearInterval(pollingTimer);
-  pollingTimer = setInterval(pollStatus, 2000);
+  pollingTimer = setInterval(refreshPollTick, 2000);
+}
+
+async function refreshPollTick() {
+  await pollRefreshRuns();
+  await pollStatus();
+  const anyLive = refreshRuns.some(function(run) { return run.live; });
+  if (!anyLive && (!selectedRunId || selectedRunDone)) stopPolling();
 }
 
 async function pollStatus() {
+  // The selected run's log, dots, model rows and badge. A run in a final state is not
+  // fetched again until it is selected again.
+  if (!selectedRunId || selectedRunDone) return;
+  const runId = selectedRunId;
   try {
-    const resp = await fetch(API + '/api/refresh/status');
+    const resp = await fetch(API + '/api/refresh/status?id=' + encodeURIComponent(runId));
+    if (resp.status === 404) {
+      if (runId === selectedRunId) await selectNewestRefreshRun(runId);
+      return;
+    }
+    // A run status being written (503) or any other error changes nothing.
+    if (!resp.ok) return;
     const state = await resp.json();
+    if (runId !== selectedRunId) return;
 
     // Render logs - always to Refresh container (polling continues even if Rebind tab active)
     if (state.logs && state.logs.length > 0) {
@@ -2693,23 +3226,18 @@ async function pollStatus() {
       setStatus('Running', 'running');
     } else if (state.result === 'Failed' || state.error) {
       setStatus('Failed', 'failed');
-      stopPolling();
-      document.getElementById('btnStart').disabled = false;
+      selectedRunDone = true;
     } else if (state.result === 'Succeeded' || (state.dataflowStatus === 'Success' && state.datasetStatus === 'Completed')) {
       setStatus(state.emailWarning ? 'Done - email warning' : 'Done', 'done');
-      stopPolling();
-      document.getElementById('btnStart').disabled = false;
+      selectedRunDone = true;
     } else if (!workerSeenRunning) {
-      // Worker hasn't started yet - still initializing (or died silently)
-      // Keep "Starting..." badge; if it stays too long, user will notice
-      // After 10s of no worker activity, flag as likely dead
+      // Worker hasn't started yet - still initializing
       setStatus('Starting...', 'running');
     } else {
-      // Was running, now not - worker crashed without setting error
+      // Fallback only: the server normally reports a worker that died as Failed first.
       setStatus('Worker died', 'failed');
-      stopPolling();
-      document.getElementById('btnStart').disabled = false;
-      addLog('Worker process died unexpectedly. Check logs/refresh-worker-errors.log', 'error');
+      selectedRunDone = true;
+      addLog('Worker process died unexpectedly. Check refresh-runs\\' + runId + '\\errors.log', 'error');
     }
   } catch(e) {
     // Server might be restarting
@@ -3282,6 +3810,1166 @@ function updateRebindDot(id, status) {
 }
 
 // ============================================================
+// Deploy (fabric-cicd)
+// ============================================================
+// Prepare reads the PBIP folder and the target workspace (read-only) and returns a plan:
+// the items to create or update, the workspaces and dataflows the queries read from, and
+// the target dataflow each one is matched to by name. Changing a choice prepares again
+// with that choice. Check and Deploy run the plan the server kept; the folder itself is
+// never changed.
+let deployProfiles = [];
+let deployProfilesLoadError = '';
+let selectedDeployId = null;
+let deployPlan = null;
+let deployPlanId = '';
+let deployPlanKey = '';
+let deployChoices = { workspaces: {}, dataflows: {} };
+let deployBusy = false;       // a Check or Deploy is starting or running
+let deployPreparing = false;  // a Prepare is waiting for the server
+let deployPolling = null;
+let deployOperationId = '';
+let deployRunKind = '';
+let deployEnv = null;
+let deployPrepareSeq = 0;
+
+let deployWorkflow = 'publish';
+let deployPublishedItem = null;
+let promotionTransitions = [];
+let promotionPlan = null;
+let promotionSequence = 0;
+let promotionBusy = false;
+let promotionComparing = false;
+let promotionPosted = false;
+let promotionState = null;
+let promotionTimer = null;
+let promotionConnected = [];
+let promotionSelectedIds = new Set();
+let promotionSourceTypes = new Map();
+
+function renderDeployWorkflow() {
+  const deploy = currentTab === 'deploy';
+  const publish = deploy && deployWorkflow === 'publish';
+  document.getElementById('deployWorkflows').style.display = deploy ? '' : 'none';
+  ['formDeploy', 'controlsDeploy', 'deployEnv', 'deploySidebarActions'].forEach(id => {
+    document.getElementById(id).style.display = publish ? '' : 'none';
+  });
+  document.getElementById('publishOutput').style.display = publish ? 'contents' : 'none';
+  document.getElementById('promotionDataflowNotice').hidden = !(deploy && !publish);
+  ['formPromotion', 'promotionOutput'].forEach(id => {
+    document.getElementById(id).style.display = deploy && !publish ? '' : 'none';
+  });
+  document.getElementById('selectPublishWorkflow').setAttribute('aria-pressed', publish ? 'true' : 'false');
+  document.getElementById('selectPromotionWorkflow').setAttribute('aria-pressed', publish ? 'false' : 'true');
+}
+
+function setDeployWorkflow(workflow) {
+  deployWorkflow = workflow;
+  renderDeployWorkflow();
+  if (currentTab === 'deploy') {
+    document.getElementById('sidebarSubtitle').textContent = workflow === 'promote' ?
+      'Promote a published report or semantic model through Fabric' :
+      'Publish a PBIP folder to any Workspace with automatic rebind with fabric-cicd';
+    if (workflow === 'promote') {
+      if (promotionComparing) setStatus('Comparing reports', 'running');
+      else if (promotionState && promotionState.operationId) renderPromotionStatus(promotionState);
+      else setStatus('Idle', '');
+    } else {
+      if (!deployEnv) loadDeployEnvironment(false);
+      setStatus(deployBusy ? 'Deploy running' : 'Idle', deployBusy ? 'running' : '');
+    }
+  }
+}
+
+function promotionMessage(message, error) {
+  const node = document.getElementById('promotionMessage');
+  node.textContent = message;
+  node.className = 'deploy-note' + (error ? ' error' : '');
+}
+
+async function promotionRequest(action, body) {
+  const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined;
+  const response = await fetch(API + '/api/deploy/promotion/' + action, options);
+  const result = await response.json();
+  if (!response.ok) {
+    const error = new Error(result.error || 'Deployment request failed (HTTP ' + response.status + ').');
+    error.changed = result.changed;
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function getPromotionTransition() {
+  const choice = document.getElementById('promotionTransition').value;
+  return choice === '' ? null : promotionTransitions[Number(choice)];
+}
+
+function promotionSelection(transition) {
+  return { pipelineId: transition.pipelineId, sourceStageId: transition.source.id, targetStageId: transition.target.id };
+}
+
+function updatePromotionButtons() {
+  const busy = promotionBusy || promotionPosted || !!(promotionState && promotionState.running);
+  const report = document.getElementById('promotionReport');
+  document.getElementById('promotionTransition').disabled = busy;
+  report.disabled = busy || !getPromotionTransition();
+  document.getElementById('btnPromotionPreview').disabled = busy || !isValidGuid(report.value);
+  const ready = !!(promotionPlan && arrayOf(promotionPlan.preview.blockers).length === 0);
+  document.getElementById('promotionConfirmFields').hidden = !ready;
+  document.getElementById('promotionNoteText').disabled = busy;
+  document.getElementById('btnPromotionConfirm').disabled = !ready || busy;
+  const diffButton = document.getElementById('btnPromotionDifferences');
+  if (diffButton) {
+    diffButton.disabled = busy || !promotionPlan;
+    diffButton.textContent = promotionComparing ? 'Comparing...' : 'View differences';
+  }
+  document.getElementById('promotionConnected').querySelectorAll('input').forEach((input, index) => {
+    const item = promotionConnected[index];
+    input.disabled = busy || (!item.eligible && !promotionSelectedIds.has(item.id));
+  });
+}
+
+function resetPromotionPreview(keepSelection) {
+  const wasComparing = promotionComparing;
+  promotionSequence++;
+  promotionBusy = false;
+  promotionComparing = false;
+  promotionPlan = null;
+  document.getElementById('promotionPreview').innerHTML = '';
+  document.getElementById('promotionDifferences').innerHTML = '';
+  if (!keepSelection) {
+    promotionConnected = [];
+    promotionSelectedIds.clear();
+    document.getElementById('promotionConnected').innerHTML = '';
+    document.getElementById('promotionNoteText').value = '';
+  }
+  promotionMessage('', false);
+  updatePromotionButtons();
+  if (wasComparing && currentTab === 'deploy' && deployWorkflow === 'promote') setDeployWorkflow('promote');
+}
+
+async function openPromotion(published) {
+  setDeployWorkflow('promote');
+  if (promotionPosted || (promotionState && promotionState.running)) return;
+  if (!published && promotionTransitions.length) return;
+  resetPromotionPreview();
+  const seq = promotionSequence;
+  promotionBusy = true;
+  updatePromotionButtons();
+  promotionMessage('Looking up Fabric deployment pipelines.', false);
+  try {
+    const data = await promotionRequest('options', {});
+    if (seq !== promotionSequence) return;
+    promotionTransitions = arrayOf(data.transitions);
+    const picker = document.getElementById('promotionTransition');
+    picker.innerHTML = '<option value="">Choose a stage transition</option>' + promotionTransitions.map((transition, index) => {
+      const label = transition.pipelineName + ' / ' + transition.source.name + ' to ' + transition.target.name;
+      return '<option value="' + index + '">' + escHtml(label) + '</option>';
+    }).join('');
+    const workspace = published ? published.workspaceId : document.getElementById('deployWorkspaceId').value.trim();
+    const preferred = promotionTransitions.findIndex(t => t.source.order === 0 && t.source.workspaceId.toLowerCase() === workspace.toLowerCase());
+    picker.value = preferred >= 0 ? String(preferred) : '';
+    promotionBusy = false;
+    if (preferred >= 0) {
+      await loadPromotionReports(published && published.id);
+    } else {
+      const message = promotionTransitions.length ? 'Choose the pipeline and stages.' :
+        'No eligible stages were found. Check your pipeline access and workspace assignments.';
+      promotionMessage(message, false);
+      updatePromotionButtons();
+    }
+  } catch (error) {
+    if (seq !== promotionSequence) return;
+    promotionBusy = false;
+    updatePromotionButtons();
+    promotionMessage(error.message, true);
+  }
+}
+
+async function loadPromotionReports(publishedId) {
+  resetPromotionPreview();
+  const transition = getPromotionTransition();
+  const picker = document.getElementById('promotionReport');
+  picker.innerHTML = '<option value="">Choose a source item</option>';
+  picker.value = '';
+  promotionSourceTypes.clear();
+  if (!transition) { updatePromotionButtons(); return; }
+  const seq = promotionSequence;
+  promotionBusy = true;
+  updatePromotionButtons();
+  promotionMessage('Looking up reports and semantic models in ' + transition.source.name + '.', false);
+  try {
+    const data = await promotionRequest('reports', promotionSelection(transition));
+    if (seq !== promotionSequence) return;
+    for (const [entries, type, group] of [[data.reports, 'Report', 'Reports'], [data.models, 'SemanticModel', 'Semantic models']]) {
+      const items = arrayOf(entries).filter(item => isValidGuid(item.id));
+      if (!items.length) continue;
+      const labelCount = new Map();
+      items.forEach(item => labelCount.set(item.name, (labelCount.get(item.name) || 0) + 1));
+      picker.innerHTML += '<optgroup label="' + group + '">' + items.map(item => {
+        promotionSourceTypes.set(item.id, type);
+        const label = labelCount.get(item.name) > 1 ? item.name + ' (' + item.id + ')' : item.name;
+        return '<option value="' + escHtml(item.id) + '">' + escHtml(label) + '</option>';
+      }).join('') + '</optgroup>';
+    }
+    const published = publishedId && [...promotionSourceTypes.keys()].find(id => id.toLowerCase() === publishedId.toLowerCase());
+    if (published) picker.value = published;
+    promotionMessage(promotionSourceTypes.size ? (publishedId && !published ? 'The published item is not currently visible in this stage.' : '') :
+      'This source stage has no reports or semantic models available to deploy.', false);
+  } catch (error) {
+    if (seq === promotionSequence) promotionMessage(error.message, true);
+  } finally {
+    if (seq === promotionSequence) {
+      promotionBusy = false;
+      updatePromotionButtons();
+    }
+  }
+  if (seq === promotionSequence && publishedId && isValidGuid(picker.value)) await previewPromotion();
+}
+
+function promotionDataflowList(lookup) {
+  if (!lookup || !lookup.available) return '<span class="sub">' + escHtml(lookup && lookup.error || 'Lookup unavailable.') + '</span>';
+  const flows = arrayOf(lookup.items);
+  if (!flows.length) return 'No upstream dataflow links.';
+  return '<ul>' + flows.map(flow => '<li>' + escHtml(flow.name || flow.id) +
+    '<span class="sub">Workspace ' + escHtml(flow.workspaceId || 'unknown') + '</span></li>').join('') + '</ul>';
+}
+
+function promotionModel(model) {
+  if (!model || !model.id) return 'Model unavailable';
+  return '<strong>' + escHtml(model.name || model.id) + '</strong>' +
+    (model.name ? '<span class="sub mono">' + escHtml(model.id) + '</span>' : '');
+}
+
+function promotionItemType(type) {
+  return type === 'SemanticModel' ? 'Semantic model' : 'Report';
+}
+
+function renderPromotionConnected() {
+  const output = document.getElementById('promotionConnected');
+  output.innerHTML = !promotionConnected.length ? '' :
+    '<h4>Connected items</h4><table class="deploy-table"><thead><tr><th scope="col">Item</th>' +
+    '<th scope="col">Include in deployment</th></tr></thead><tbody>' + promotionConnected.map((item, index) => {
+      const name = item.name || item.id;
+      const checked = promotionSelectedIds.has(item.id);
+      const caption = checked ?
+        promotionPlan && item.action === 'update' ? 'Update destination' :
+          promotionPlan && item.action === 'create' ? 'Create in destination' : 'Review with preview' :
+        item.eligible ? 'Leave destination as is' : 'Unavailable from this stage';
+      return '<tr><td><strong>' + escHtml(name) + '</strong><span class="sub">' + escHtml(promotionItemType(item.type)) +
+        '</span></td><td><label class="promotion-connected-choice"><input type="checkbox" ' +
+        'aria-label="Include ' + escHtml(name) + ' in deployment" onchange="changePromotionConnected(' + index + ', this.checked)"' +
+        (checked ? ' checked' : '') + (!item.eligible && !checked ? ' disabled' : '') + '>' +
+        '<span>' + escHtml(caption) + '</span></label></td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
+function changePromotionConnected(index, checked) {
+  const item = promotionConnected[index];
+  if (!item || promotionBusy || promotionPosted || (checked && !item.eligible)) return;
+  if (checked) promotionSelectedIds.add(item.id);
+  else promotionSelectedIds.delete(item.id);
+  promotionPlan = null;
+  document.getElementById('promotionDifferences').innerHTML = '';
+  promotionMessage('Preview again to review the selected items.', false);
+  renderPromotionConnected();
+  updatePromotionButtons();
+  const input = document.getElementById('promotionConnected').querySelectorAll('input')[index];
+  if (input) input.focus();
+}
+
+function renderPromotionPreview(preview) {
+  const { source, target } = preview.transition;
+  const primary = preview.report || preview.sourceModel;
+  const destination = preview.destinationReport || preview.destinationModel;
+  const kind = preview.report ? 'report' : 'semantic model';
+  const action = preview.action === 'update' ? 'Update ' + destination.name :
+    preview.action === 'create' ? 'Create a ' + kind + ' in ' + target.name : 'Destination could not be determined';
+  let html = '<h4>' + escHtml(source.name + ' to ' + target.name) + '</h4><p><strong>' + escHtml(primary.name) +
+    '</strong><br>' + escHtml(action) + '</p>';
+  ['blockers', 'warnings'].forEach(group => {
+    const messages = arrayOf(preview[group]);
+    if (messages.length) html += '<ul class="deploy-list ' + group + '">' + messages.map(message => '<li>' + escHtml(message) + '</li>').join('') + '</ul>';
+  });
+  html += '<h4>Semantic models and upstream dataflows</h4><table class="deploy-table"><thead><tr><th scope="col">Stage</th><th scope="col">Semantic model</th>' +
+    '<th scope="col">Upstream dataflows</th></tr></thead><tbody>' +
+    '<tr><th scope="row">' + escHtml(source.name) + '<span class="sub">' + escHtml(source.workspaceName) + '</span></th><td>' +
+    promotionModel(preview.sourceModel) + '</td><td>' + promotionDataflowList(preview.sourceDataflows) + '</td></tr>' +
+    '<tr><th scope="row">' + escHtml(target.name + ' (expected)') + '<span class="sub">' + escHtml(target.workspaceName) + '</span></th><td>' +
+    (!preview.destinationModel && ((!preview.report && preview.action === 'create') || arrayOf(preview.connected).some(item => item.selected)) ?
+      'Create the selected semantic model' : promotionModel(preview.destinationModel)) +
+    '</td><td>' + promotionDataflowList(preview.targetDataflows) + '</td></tr></tbody></table>';
+  if (preview.destinationReport && preview.destinationReport.modelId && preview.destinationModel &&
+      preview.destinationReport.modelId.toLowerCase() !== preview.destinationModel.id.toLowerCase()) {
+    html += '<p>The destination report currently uses model <span class="mono">' + escHtml(preview.destinationReport.modelId) + '</span>.</p>';
+  }
+  if (preview.destinationReport) {
+    html += '<button type="button" class="btn btn-save" id="btnPromotionDifferences" onclick="viewPromotionDifferences()">View differences</button>';
+  }
+  document.getElementById('promotionPreview').innerHTML = html;
+}
+
+async function onPromotionReportChanged() {
+  resetPromotionPreview();
+  await previewPromotion();
+}
+
+async function previewPromotion() {
+  if (promotionBusy || promotionPosted || (promotionState && promotionState.running)) return;
+  const transition = getPromotionTransition();
+  const itemId = document.getElementById('promotionReport').value;
+  if (!transition || !isValidGuid(itemId)) return;
+  resetPromotionPreview(true);
+  const seq = promotionSequence;
+  promotionBusy = true;
+  updatePromotionButtons();
+  promotionMessage('Checking pairing, model connections, and dataflow links.', false);
+  try {
+    const connectedIds = [...promotionSelectedIds];
+    const request = promotionSelection(transition);
+    if (promotionSourceTypes.get(itemId) === 'SemanticModel') request.modelId = itemId;
+    else request.reportId = itemId;
+    if (connectedIds.length) request.connectedIds = connectedIds;
+    const data = await promotionRequest('preview', request);
+    if (seq !== promotionSequence) return;
+    promotionPlan = data;
+    promotionConnected = arrayOf(data.preview.connected).filter(item => item.type === 'SemanticModel');
+    renderPromotionPreview(data.preview);
+    renderPromotionConnected();
+    promotionMessage('', false);
+  } catch (error) {
+    if (seq === promotionSequence) promotionMessage(error.message, true);
+  } finally {
+    if (seq === promotionSequence) {
+      promotionBusy = false;
+      updatePromotionButtons();
+    }
+  }
+}
+
+function promotionDelay() {
+  return new Promise(resolve => setTimeout(resolve, 1800));
+}
+
+async function viewPromotionDifferences() {
+  if (!promotionPlan || promotionBusy || promotionPosted) return;
+  const seq = promotionSequence;
+  const request = { planId: promotionPlan.planId };
+  const output = document.getElementById('promotionDifferences');
+  promotionBusy = true;
+  promotionComparing = true;
+  updatePromotionButtons();
+  if (currentTab === 'deploy' && deployWorkflow === 'promote') setStatus('Comparing reports', 'running');
+  output.textContent = 'Fabric is preparing the published report definitions. This can take around a minute.';
+  try {
+    let data;
+    do {
+      data = await promotionRequest('diff', request);
+      if (seq !== promotionSequence) return;
+      if (data.phase === 'loading') {
+        if (Number.isInteger(data.readyDefinitions)) {
+          const progress = 'Fabric is preparing the report definitions. ' + data.readyDefinitions + ' of 2 definitions ready.';
+          if (progress !== output.textContent) output.textContent = progress;
+        }
+        await promotionDelay();
+      }
+    } while (data.phase === 'loading' && seq === promotionSequence);
+    if (seq !== promotionSequence) return;
+    if (data.phase === 'unavailable') {
+      output.textContent = 'Differences unavailable. ' + data.error;
+    } else {
+      const changes = arrayOf(data.changes);
+      const { source, target } = promotionPlan.preview.transition;
+      output.innerHTML = changes.length ?
+        '<h4>Changes in the destination</h4><table class="deploy-table"><thead><tr><th scope="col">Change</th><th scope="col">Page</th><th scope="col">Report element</th></tr></thead><tbody>' +
+        changes.map(item => '<tr><td>' + escHtml(item.change) + '</td><td>' + escHtml(item.page) +
+          '</td><td>' + escHtml(item.kind + ' / ' + item.name) + '</td></tr>').join('') + '</tbody></table>' :
+        '<p>No report content differences found between ' + escHtml(source.name) + ' and ' + escHtml(target.name) + '.</p>';
+    }
+  } catch (error) {
+    if (seq !== promotionSequence) return;
+    if (error.changed) resetPromotionPreview();
+    promotionMessage(error.message, true);
+  } finally {
+    if (seq === promotionSequence) {
+      promotionBusy = false;
+      promotionComparing = false;
+      updatePromotionButtons();
+      if (currentTab === 'deploy' && deployWorkflow === 'promote') setDeployWorkflow('promote');
+    }
+  }
+}
+
+async function confirmPromotion() {
+  if (!promotionPlan || promotionBusy || promotionPosted || (promotionState && promotionState.running)) return;
+  const preview = promotionPlan.preview;
+  if (arrayOf(preview.blockers).length) return;
+  const note = document.getElementById('promotionNoteText').value;
+  if (note.length > 1024) { promotionMessage('Enter a deployment note of up to 1,024 characters.', true); return; }
+  const direction = preview.transition.source.name + ' to ' + preview.transition.target.name;
+  const items = arrayOf(preview.connected).filter(item => item.selected);
+  const additional = items.length ? '\n\nAlso deploy:\n' + items.map(item =>
+    (item.action === 'update' ? 'Update ' : 'Create ') + promotionItemType(item.type) + ' "' + (item.name || item.id) + '"').join('\n') : '';
+  const name = (preview.report || preview.sourceModel).name;
+  const kind = preview.report ? 'report' : 'semantic model';
+  if (!confirm('Deploy "' + name + '" from ' + direction + '? Fabric will ' +
+      (preview.action === 'update' ? 'update the paired destination ' : 'create a destination ') + kind + '.' + additional)) return;
+
+  const request = { planId: promotionPlan.planId, note };
+  promotionPosted = true;
+  updatePromotionButtons();
+  promotionMessage('Rechecking the reviewed deployment.', false);
+  try {
+    let state;
+    do {
+      state = await promotionRequest('confirm', request);
+      if (state.phase === 'reviewing') await promotionDelay();
+    } while (state.phase === 'reviewing');
+    resetPromotionPreview();
+    renderPromotionStatus(state);
+    if (state.running) schedulePromotionStatus();
+  } catch (error) {
+    if (error.changed) resetPromotionPreview(true);
+    if (!error.status) {
+      promotionMessage('The confirmation response was lost. Checking the saved promotion status.', true);
+      await attachPromotion();
+    } else {
+      promotionMessage(error.message, true);
+    }
+  } finally {
+    promotionPosted = false;
+    updatePromotionButtons();
+  }
+}
+
+function renderPromotionStatus(state) {
+  promotionState = state;
+  const status = document.getElementById('promotionStatus');
+  document.getElementById('promotionRecovery').hidden = state.phase !== 'reconciling';
+  if (!state.operationId) { status.className = 'rebind-summary'; return; }
+  const target = state.transition && state.transition.target;
+  const modelOnly = state.itemType === 'SemanticModel';
+  const titles = {
+    submitted: modelOnly ? 'Deploying semantic model' : 'Deploying report',
+    reconciling: 'Checking Fabric history',
+    verifying: 'Verifying destination',
+    done: modelOnly ? 'Semantic model deployed' : 'Report deployed',
+    failed: 'Deployment failed',
+    rejected: 'Deployment rejected',
+    'verification-failed': 'Deployment completed with a verification issue'
+  };
+  const title = titles[state.phase] || 'Deployment status';
+  status.className = 'rebind-summary visible ' + (state.phase === 'done' ? 'success' : state.running ? '' : 'failed');
+  document.getElementById('promotionStatusTitle').textContent = title;
+  let details = '<p>' + escHtml(state.itemName || state.reportName) + (target ? ' / ' + escHtml(state.transition.source.name + ' to ' + target.name) : '') + '</p>';
+  if (state.error) details += '<p>' + escHtml(state.error) + '</p>';
+  if (state.result && modelOnly) {
+    details += '<p>Verified the destination semantic model and its pairing.</p>';
+  } else if (state.result) {
+    const report = state.result;
+    details += '<p>' + (report.action === 'update' ? 'Verified the destination report ID and link.' : 'Verified the newly paired report.') +
+      ' Semantic model: ' + escHtml(report.model) + '.</p>';
+    if (/^https:\/\/app\.powerbi\.com\//i.test(report.url || '')) {
+      details += '<p><a href="' + escHtml(report.url) + '" target="_blank" rel="noopener noreferrer">Open destination report</a></p>';
+    }
+  }
+  if (arrayOf(state.connectedResults).length) {
+    details += '<ul>' + state.connectedResults.map(item => '<li>' + (item.action === 'create' ? 'Created ' : 'Updated ') +
+      escHtml(promotionItemType(item.type) + ' "' + item.name + '"') + '</li>').join('') + '</ul>';
+  }
+  if (state.deploymentId) details += '<p>Deployment ID <span class="mono">' + escHtml(state.deploymentId) + '</span></p>';
+  if (state.serviceOperationId) details += '<p>Fabric operation ID <span class="mono">' + escHtml(state.serviceOperationId) + '</span></p>';
+  document.getElementById('promotionStatusMessage').innerHTML = details;
+  if (currentTab === 'deploy' && deployWorkflow === 'promote' && !promotionComparing) {
+    setStatus(title, state.running ? 'running' : state.phase === 'done' ? 'done' : 'failed');
+  }
+  updatePromotionButtons();
+  updateDeployButtons();
+}
+
+async function recoverPromotion() {
+  if (!promotionState || promotionState.phase !== 'reconciling' || promotionPosted) return;
+  const field = document.getElementById('promotionHistoryId');
+  const deploymentId = field.value.trim();
+  if (!isValidGuid(deploymentId)) {
+    promotionMessage('Enter the deployment ID from Fabric history.', true);
+    return;
+  }
+  const button = document.getElementById('btnPromotionRecover');
+  button.disabled = true;
+  try {
+    const state = await promotionRequest('recover', { operationId: promotionState.operationId, deploymentId });
+    field.value = '';
+    promotionMessage('', false);
+    renderPromotionStatus(state);
+    schedulePromotionStatus();
+  } catch (error) {
+    promotionMessage(error.message, true);
+    await attachPromotion();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function schedulePromotionStatus() {
+  if (!promotionTimer) promotionTimer = setTimeout(() => {
+    promotionTimer = null;
+    attachPromotion();
+  }, 2500);
+}
+
+async function attachPromotion() {
+  try {
+    const state = await promotionRequest('status');
+    if (state.running && currentTab === 'deploy' && (!promotionState || promotionState.operationId !== state.operationId)) {
+      setDeployWorkflow('promote');
+    }
+    if (promotionPlan && (state.running || state.planId === promotionPlan.planId)) resetPromotionPreview();
+    renderPromotionStatus(state);
+    if (state.running) schedulePromotionStatus();
+  } catch (error) {
+    if (promotionPosted || (promotionState && promotionState.running)) schedulePromotionStatus();
+  }
+}
+
+async function showPublishedPromotion(state) {
+  const button = document.getElementById('btnPromotePublished');
+  deployPublishedItem = null;
+  button.hidden = true;
+  if (state.kind !== 'deploy' || state.phase !== 'done' || !state.target || !isValidGuid(state.target.id)) return;
+  const published = arrayOf(state.published).filter(item => isValidGuid(item.id));
+  const item = published.find(item => item.type === 'Report') || published.find(item => item.type === 'SemanticModel');
+  if (!item) return;
+  const operationId = state.operationId;
+  try {
+    const data = await promotionRequest('options', {});
+    if (deployOperationId !== operationId) return;
+    if (arrayOf(data.transitions).some(t => t.source.order === 0 && t.source.workspaceId.toLowerCase() === state.target.id.toLowerCase())) {
+      deployPublishedItem = { id: item.id, workspaceId: state.target.id };
+      button.hidden = false;
+    }
+  } catch (error) {}
+}
+
+function deployItemTypes() {
+  const types = [];
+  if (document.getElementById('deployItemModel').checked) types.push('SemanticModel');
+  if (document.getElementById('deployItemReport').checked) types.push('Report');
+  return types;
+}
+
+function deployFormKey() {
+  return JSON.stringify([
+    document.getElementById('deployPath').value.trim().toLowerCase(),
+    document.getElementById('deployWorkspaceId').value.trim().toLowerCase(),
+    deployItemTypes()
+  ]);
+}
+
+function deployChoiceLists() {
+  return {
+    workspaceActions: Object.keys(deployChoices.workspaces)
+      .filter(function(id) { return isValidGuid(id) && (deployChoices.workspaces[id] === 'replace' || deployChoices.workspaces[id] === 'keep'); })
+      .map(function(id) { return { id: id, action: deployChoices.workspaces[id] }; }),
+    dataflowChoices: Object.keys(deployChoices.dataflows)
+      .filter(function(id) { return isValidGuid(id) && isValidGuid(deployChoices.dataflows[id]); })
+      .map(function(id) { return { fromId: id, toId: deployChoices.dataflows[id] }; })
+  };
+}
+
+function setDeployNote(text, tone) {
+  const note = document.getElementById('deployNote');
+  note.textContent = text || '';
+  note.className = 'deploy-note' + (tone ? ' ' + tone : '');
+}
+
+function persistDeployForm() {
+  localStorage.setItem('deploy-form', JSON.stringify({
+    path: document.getElementById('deployPath').value,
+    workspaceId: document.getElementById('deployWorkspaceId').value.trim(),
+    workspaceName: pickerSelectedText.dws || '',
+    itemTypes: deployItemTypes()
+  }));
+}
+
+function restoreDeployForm() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('deploy-form') || 'null'); } catch (e) { saved = null; }
+  if (!saved || typeof saved !== 'object') { updateDeployButtons(); return; }
+  document.getElementById('deployPath').value = typeof saved.path === 'string' ? saved.path : '';
+  const ws = typeof saved.workspaceId === 'string' && isValidGuid(saved.workspaceId) ? saved.workspaceId : '';
+  document.getElementById('deployWorkspaceId').value = ws;
+  if (ws && typeof saved.workspaceName === 'string') rememberWorkspaceName(ws, saved.workspaceName);
+  setPickerText('dws', ws ? (saved.workspaceName || ws) : '');
+  const types = Array.isArray(saved.itemTypes) ? saved.itemTypes : ['SemanticModel', 'Report'];
+  document.getElementById('deployItemModel').checked = types.indexOf('SemanticModel') >= 0;
+  document.getElementById('deployItemReport').checked = types.indexOf('Report') >= 0;
+  updateDeployButtons();
+}
+
+function clearDeployPlan() {
+  // Also abandons a Prepare still in flight: its late reply is ignored.
+  deployPrepareSeq++;
+  deployPreparing = false;
+  deployPlan = null;
+  deployPlanId = '';
+  deployPlanKey = '';
+  renderDeployPlan();
+  updateDeployDots('');
+}
+
+function onDeployInputChanged() {
+  persistDeployForm();
+  if (deployPlan && deployPlanKey !== deployFormKey()) {
+    clearDeployPlan();
+    setDeployNote('The folder, workspace or items changed. Prepare again.', 'warn');
+  }
+  updateDeployButtons();
+}
+
+function onDeployWorkspaceIdTyped() {
+  const ws = document.getElementById('deployWorkspaceId').value.trim();
+  setPickerText('dws', isValidGuid(ws) ? (catalogNames.workspaces[ws.toLowerCase()] || ws) : '');
+  onDeployInputChanged();
+}
+
+function pickDeployWorkspace(workspace) {
+  document.getElementById('deployWorkspaceId').value = workspace.id;
+  setPickerText('dws', workspace.name);
+  onDeployInputChanged();
+}
+
+// --- readiness -------------------------------------------------------------------------
+async function loadDeployEnvironment(refresh) {
+  const el = document.getElementById('deployEnv');
+  el.className = 'deploy-env';
+  el.textContent = 'Checking Python and fabric-cicd...';
+  try {
+    const resp = await fetch(API + '/api/deploy/environment' + (refresh ? '?refresh=1' : ''));
+    deployEnv = await resp.json();
+  } catch (e) {
+    deployEnv = null;
+  }
+  renderDeployEnvironment();
+  updateDeployButtons();
+}
+
+function renderDeployEnvironment() {
+  const el = document.getElementById('deployEnv');
+  if (!deployEnv) {
+    el.className = 'deploy-env warn';
+    el.innerHTML = '<span>Python and fabric-cicd could not be checked.</span><button onclick="loadDeployEnvironment(true)">Check again</button>';
+    return;
+  }
+  if (deployEnv.available) {
+    el.className = 'deploy-env ' + (deployEnv.warning ? 'warn' : 'ok');
+    el.innerHTML = '<span>Python ' + escHtml(deployEnv.pythonVersion) + ' with fabric-cicd ' + escHtml(deployEnv.fabricCicdVersion) +
+      (deployEnv.warning ? '. ' + escHtml(deployEnv.warning) : '') + '</span>';
+    return;
+  }
+  el.className = 'deploy-env warn';
+  el.innerHTML = '<span>Deploy needs Python with fabric-cicd. ' + escHtml(deployEnv.error) + ' ' + escHtml(deployEnv.installHint) +
+    ' Prepare works without it.</span><button onclick="loadDeployEnvironment(true)">Check again</button>';
+}
+
+function deployPlanReady() {
+  return !!(deployPlan && deployPlanId && deployPlanKey === deployFormKey() && arrayOf(deployPlan.blockers).length === 0);
+}
+
+function updateDeployButtons() {
+  const prepare = document.getElementById('btnDeployPrepare');
+  if (!prepare) return;
+  const hasInputs = !!document.getElementById('deployPath').value.trim() &&
+    isValidGuid(document.getElementById('deployWorkspaceId').value.trim()) && deployItemTypes().length > 0;
+  prepare.disabled = deployBusy || deployPreparing || !hasInputs;
+  const ready = !deployBusy && !deployPreparing && !(promotionState && promotionState.running) &&
+    deployPlanReady() && !!(deployEnv && deployEnv.available);
+  document.getElementById('btnDeployCheck').disabled = !ready;
+  document.getElementById('btnDeployRun').disabled = !ready;
+}
+
+function updateDeployDots(stage, failed) {
+  const prepare = document.getElementById('dotDeployPrepare');
+  const copy = document.getElementById('dotDeployCopy');
+  const publish = document.getElementById('dotDeployPublish');
+  const order = ['', 'prepared', 'staging', 'publishing', 'done'];
+  const at = Math.max(0, order.indexOf(stage));
+  prepare.className = 'dot' + (at >= 1 ? ' done' : '');
+  copy.className = 'dot' + (at === 2 ? (failed ? ' failed' : ' active') : (at > 2 ? ' done' : ''));
+  publish.className = 'dot' + (at === 3 ? (failed ? ' failed' : ' active') : (at > 3 ? ' done' : ''));
+}
+
+// --- Prepare and the plan --------------------------------------------------------------
+async function prepareDeploy(refresh) {
+  const path = document.getElementById('deployPath').value.trim();
+  const ws = document.getElementById('deployWorkspaceId').value.trim();
+  const types = deployItemTypes();
+  if (!path) { setDeployNote('Choose the PBIP project folder.', 'error'); return; }
+  if (!isValidGuid(ws)) { setDeployNote('Choose the target workspace.', 'error'); return; }
+  if (types.length === 0) { setDeployNote('Choose the semantic model, the report, or both.', 'error'); return; }
+  const seq = ++deployPrepareSeq;
+  const key = deployFormKey();
+  deployPreparing = true;
+  deployPlanId = '';
+  updateDeployButtons();
+  hideDeploySummary();
+  setDeployNote('Reading the folder and the target workspace...', '');
+  const body = Object.assign({
+    pbipPath: path, workspaceId: ws, workspaceName: isValidGuid(pickerSelectedText.dws) ? '' : (pickerSelectedText.dws || ''), itemTypes: types, refresh: refresh === true
+  }, deployChoiceLists());
+  let resp = null;
+  let data = null;
+  try {
+    resp = await fetch(API + '/api/deploy/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    try { data = await resp.json(); } catch (e) { data = null; }
+  } catch (e) {
+    data = { ok: false, error: 'The server did not answer: ' + e.message };
+  }
+  if (seq !== deployPrepareSeq) return;  // a newer Prepare or an edit replaced this one
+  deployPreparing = false;
+  if (!resp || !resp.ok || !data || data.ok !== true) {
+    deployPlan = null;
+    deployPlanId = '';
+    deployPlanKey = '';
+    renderDeployPlan();
+    updateDeployDots('');
+    setDeployNote((data && data.error) || ('Prepare failed (HTTP ' + (resp ? resp.status : '?') + ').'), 'error');
+    if (resp && resp.status === 401) checkAuth();
+    updateDeployButtons();
+    return;
+  }
+  deployPlan = data.plan;
+  deployPlanId = data.planId || '';
+  deployPlanKey = key;
+  if (deployPlan && deployPlan.target && deployPlan.target.name) {
+    rememberWorkspaceName(deployPlan.target.id, deployPlan.target.name);
+    // A workspace pasted by ID shows its name once Power BI has returned it.
+    if (!pickerSelectedText.dws || isValidGuid(pickerSelectedText.dws)) { setPickerText('dws', deployPlan.target.name); persistDeployForm(); }
+  }
+  renderDeployPlan();
+  updateDeployDots('prepared');
+  const blockers = arrayOf(deployPlan.blockers).length;
+  setDeployNote(blockers
+    ? 'Resolve the points in red, then Check or Deploy.'
+    : 'Plan ready. Check runs fabric-cicd against the workspace without publishing; Deploy publishes.', blockers ? 'warn' : '');
+  updateDeployButtons();
+}
+
+function deployTag(text, tone) {
+  return '<span class="tag' + (tone ? ' ' + tone : '') + '">' + escHtml(text) + '</span>';
+}
+
+function deployDataflowStatus(row) {
+  switch (row.status) {
+    case 'matched': return deployTag('Matched by name', 'ok');
+    case 'chosen': return deployTag('Chosen', 'ok');
+    case 'choose': return deployTag('Several with this name', 'err');
+    case 'not-found': return deployTag('No match', 'err');
+    case 'same': return deployTag('Already the target', '');
+    case 'keep': return deployTag('Kept', '');
+    default: return deployTag('Problem', 'err');
+  }
+}
+
+function renderDeployPlan() {
+  const el = document.getElementById('deployPlan');
+  if (!deployPlan) { el.innerHTML = ''; return; }
+  const p = deployPlan;
+  const target = p.target || {};
+  let html = '<div class="deploy-target"><strong>' + escHtml(target.name || 'Target workspace') + '</strong>' +
+    '<span class="mono">' + escHtml(target.id) + '</span><span>' + (p.fileCount || 0) + ' files read</span></div>';
+
+  const blockers = arrayOf(p.blockers);
+  if (blockers.length) html += '<ul class="deploy-list blockers">' + blockers.map(function(b) { return '<li>' + escHtml(b) + '</li>'; }).join('') + '</ul>';
+  const warnings = arrayOf(p.warnings);
+  if (warnings.length) html += '<ul class="deploy-list warnings">' + warnings.map(function(w) { return '<li>' + escHtml(w) + '</li>'; }).join('') + '</ul>';
+
+  html += '<h4>Items</h4><table class="deploy-table"><tr><th>Item</th><th>In the target</th></tr>';
+  arrayOf(p.items).forEach(function(item) {
+    let tag;
+    if (!item.selected) tag = deployTag('Not published', '');
+    else if (item.action === 'update') tag = deployTag('Updates the existing item', 'warn');
+    else if (item.action === 'create') tag = deployTag('Created', 'ok');
+    else tag = deployTag('Several with this name', 'err');
+    html += '<tr><td>' + escHtml(item.name) + '<span class="sub">' + escHtml(item.type === 'SemanticModel' ? 'Semantic model' : item.type) +
+      (item.note ? ' - ' + escHtml(item.note) : '') + '</span></td><td>' + tag + '</td></tr>';
+  });
+  html += '</table>';
+
+  const workspaces = arrayOf(p.workspaces);
+  if (workspaces.length) {
+    html += '<h4>Workspaces the queries read from</h4><table class="deploy-table"><tr><th>Source</th><th>In the deployed copy</th></tr>';
+    workspaces.forEach(function(w, index) {
+      let cell;
+      if (w.action === 'same') {
+        cell = deployTag('Already the target', '');
+      } else {
+        cell = '<select aria-label="What to do with this workspace" onchange="onDeployWorkspaceAction(' + index + ', this.value)">' +
+          '<option value="replace"' + (w.action === 'replace' ? ' selected' : '') + '>Replace with the target workspace</option>' +
+          '<option value="keep"' + (w.action === 'keep' ? ' selected' : '') + '>Keep (shared workspace)</option></select>';
+      }
+      html += '<tr><td>' + escHtml(w.name || 'Workspace name unavailable') + '<span class="sub mono">' + escHtml(w.id) + '</span>' +
+        '<span class="sub">' + (w.dataflowCount || 0) + ' dataflow(s), ' + (w.references || 0) + ' reference(s)' +
+        (w.otherReferences ? '; also read by ' + w.otherReferences + ' other source(s): ' + escHtml(arrayOf(w.otherKinds).join(', ')) : '') + '</span></td><td>' + cell + '</td></tr>';
+    });
+    html += '</table>';
+  }
+
+  const dataflows = arrayOf(p.dataflows);
+  if (dataflows.length) {
+    const targets = arrayOf(p.targetDataflows);
+    html += '<h4>Dataflows</h4><table class="deploy-table"><tr><th>Source dataflow</th><th>Target dataflow</th></tr>';
+    dataflows.forEach(function(row, index) {
+      let cell = deployDataflowStatus(row);
+      if (['matched', 'chosen', 'choose', 'not-found'].indexOf(row.status) >= 0) {
+        const candidates = arrayOf(row.candidates).map(function(c) { return (c.id || '').toLowerCase(); });
+        let options = '<option value=""' + (row.targetId ? '' : ' selected') + '>Choose a dataflow in the target...</option>';
+        targets.forEach(function(t) {
+          const label = t.name + (candidates.indexOf((t.id || '').toLowerCase()) >= 0 ? ' (same name)' : '');
+          options += '<option value="' + escHtml(t.id) + '"' + (sameGuid(t.id, row.targetId) ? ' selected' : '') + '>' + escHtml(label) + '</option>';
+        });
+        cell += '<select class="' + (row.targetId ? '' : 'needs-choice') + '" aria-label="Target dataflow" onchange="onDeployDataflowChoice(' + index + ', this.value)">' + options + '</select>';
+      }
+      html += '<tr><td>' + escHtml(row.name || 'Name unavailable') + '<span class="sub mono">' + escHtml(row.id) + '</span>' +
+        '<span class="sub">' + (row.references || 0) + ' reference(s)</span></td><td>' + cell + '</td></tr>';
+    });
+    html += '</table>';
+  }
+
+  const replacements = arrayOf(p.replacements);
+  html += '<h4>Changes in the deployed copy</h4><p>' + (replacements.length
+    ? replacements.length + ' ID(s) are replaced in a temporary copy before publishing. The project folder is not changed.'
+    : 'No IDs are replaced: the queries already point at the target, or their workspaces are kept.') +
+    ' Only the semantic model and report are published. Dataflows are not: the model is pointed at the dataflows listed above, which must already exist.</p>';
+  el.innerHTML = html;
+}
+
+function onDeployWorkspaceAction(index, action) {
+  const row = deployPlan && arrayOf(deployPlan.workspaces)[index];
+  if (!row || (action !== 'replace' && action !== 'keep')) return;
+  deployChoices.workspaces[row.id] = action;
+  return prepareDeploy(false);
+}
+
+function onDeployDataflowChoice(index, targetId) {
+  const row = deployPlan && arrayOf(deployPlan.dataflows)[index];
+  if (!row) return;
+  if (isValidGuid(targetId)) deployChoices.dataflows[row.id] = targetId.toLowerCase();
+  else delete deployChoices.dataflows[row.id];
+  return prepareDeploy(false);
+}
+
+// --- Check and Deploy --------------------------------------------------------------------
+async function runDeploy(checkOnly) {
+  if (!deployPlanReady() || deployBusy || deployPreparing || (promotionState && promotionState.running)) return;
+  const p = deployPlan;
+  if (!checkOnly) {
+    const items = arrayOf(p.items).filter(function(i) { return i.selected; }).map(function(i) {
+      return '  ' + (i.type === 'SemanticModel' ? 'Semantic model' : i.type) + ' "' + i.name + '": ' + (i.action === 'update' ? 'UPDATE the existing item' : 'create');
+    }).join('\n');
+    const message = 'Publish to workspace "' + (p.target.name || '') + '" (' + p.target.id + ')?\n\n' + items + '\n\n' +
+      arrayOf(p.replacements).length + ' ID replacement(s) in a temporary copy; the project folder is not changed.\n' +
+      'This is a real change in the Power BI service.';
+    if (!confirm(message)) return;
+  }
+  deployBusy = true;
+  updateDeployButtons();
+  hideDeploySummary();
+  setDeployNote(checkOnly ? 'Starting the check...' : 'Starting the deployment...', '');
+  let resp = null;
+  let data = null;
+  try {
+    resp = await fetch(API + '/api/deploy/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId: deployPlanId, checkOnly: checkOnly === true }) });
+    try { data = await resp.json(); } catch (e) { data = null; }
+  } catch (e) {
+    data = { ok: false, error: 'The server did not answer: ' + e.message };
+  }
+  if (!resp || !resp.ok || !data || data.ok !== true) {
+    deployBusy = false;
+    if (resp && resp.status === 409) deployPlanId = '';
+    setDeployNote((data && data.error) || ('The run was refused (HTTP ' + (resp ? resp.status : '?') + ').'), 'error');
+    updateDeployButtons();
+    return;
+  }
+  deployOperationId = data.operationId || '';
+  deployRunKind = checkOnly ? 'check' : 'deploy';
+  // The server uses the plan up on a real deployment; Prepare again for the next one.
+  if (!checkOnly) deployPlanId = '';
+  document.getElementById('dotDeployPublishLabel').textContent = checkOnly ? 'Check' : 'Publish';
+  document.getElementById('logsDeploy').innerHTML = '';
+  setStatus(checkOnly ? 'Checking' : 'Deploying', 'running');
+  updateDeployDots('staging');
+  setDeployNote('', '');
+  startDeployPolling();
+}
+
+function startDeployPolling() {
+  stopDeployPolling();
+  pollDeployStatus();
+  deployPolling = setInterval(pollDeployStatus, 1500);
+}
+
+function stopDeployPolling() {
+  if (deployPolling) { clearInterval(deployPolling); deployPolling = null; }
+}
+
+async function attachRunningDeploy() {
+  try {
+    const resp = await fetch(API + '/api/deploy/status');
+    if (!resp.ok) return;
+    const state = await resp.json();
+    if (state && state.running && state.operationId) {
+      deployOperationId = state.operationId;
+      deployRunKind = state.kind || 'deploy';
+      deployBusy = true;
+      updateDeployButtons();
+      startDeployPolling();
+    }
+  } catch (e) { }
+}
+
+async function pollDeployStatus() {
+  let state = null;
+  try {
+    const resp = await fetch(API + '/api/deploy/status');
+    if (!resp.ok) return;  // unreadable status: keep polling, never guess a result
+    state = await resp.json();
+  } catch (e) {
+    return;
+  }
+  if (!state || (deployOperationId && state.operationId !== deployOperationId)) return;
+
+  const logsEl = document.getElementById('logsDeploy');
+  const logs = arrayOf(state.logs);
+  const shown = logsEl.querySelectorAll('.log-entry').length;
+  if (shown === 0 && logs.length > 0) logsEl.innerHTML = '';
+  for (let i = shown; i < logs.length; i++) {
+    const entry = logs[i] || {};
+    const text = entry.text || '';
+    let cls = '';
+    if (/=== (DEPLOYED|CHECK PASSED) ===/.test(text)) cls = 'success';
+    else if (/ERROR|FAILED|Traceback/.test(text)) cls = 'error';
+    else if (/WARNING|\[warning\]/i.test(text)) cls = 'warn';
+    else if (/^Deploy|^Check|^Publishing|Published/.test(text)) cls = 'highlight';
+    const div = document.createElement('div');
+    div.className = 'log-entry';
+    div.innerHTML = '<span class="log-time">' + escHtml(entry.time) + '</span><span class="log-text' + (cls ? ' ' + cls : '') + '">' + escHtml(text) + '</span>';
+    logsEl.appendChild(div);
+    logsEl.scrollTop = logsEl.scrollHeight;
+  }
+
+  if (state.phase === 'staging' || state.phase === 'starting') updateDeployDots('staging');
+  else if (state.phase === 'publishing' || state.phase === 'checking') updateDeployDots('publishing');
+  if (state.running) return;
+
+  stopDeployPolling();
+  deployBusy = false;
+  if (state.phase === 'done') {
+    updateDeployDots('done');
+    setStatus(state.kind === 'check' ? 'Check passed' : 'Deployed', 'done');
+  } else {
+    const failedAt = state.staging ? 'publishing' : 'staging';
+    updateDeployDots(failedAt, true);
+    setStatus('Failed', 'failed');
+  }
+  showDeploySummary(state);
+  showPublishedPromotion(state);
+  updateDeployButtons();
+}
+
+function hideDeploySummary() {
+  document.getElementById('deploySummary').className = 'rebind-summary';
+}
+
+function showDeploySummary(state) {
+  const box = document.getElementById('deploySummary');
+  const isCheck = state.kind === 'check';
+  const ok = state.phase === 'done';
+  const target = state.target || {};
+  const where = '"' + escHtml(target.name || '') + '"';
+  let title;
+  let message;
+  let details = '';
+  const published = arrayOf(state.published);
+  const staging = state.staging || null;
+  if (ok && isCheck) {
+    title = 'Check passed';
+    message = 'fabric-cicd read workspace ' + where + ' and the copied items. Nothing was published.';
+    details = published.map(function(i) { return escHtml(i.type) + ' "' + escHtml(i.name) + '" would be ' + (i.action === 'update' ? 'updated' : 'created') + '.'; }).join('<br>');
+  } else if (ok) {
+    title = 'Deployed';
+    message = 'Published to workspace ' + where + '. Dataflows were not published; the model now reads from the dataflows in the plan. ' +
+      'The date the workspace list shows next to these items is their last data refresh, so it changes only after you refresh the semantic model (Refresh tab). ' +
+      'A newly created model also needs its data source credentials in the Power BI service.';
+    details = published.map(function(i) { return escHtml(i.type) + ' "' + escHtml(i.name) + '" <span class="mono">' + escHtml(i.id) + '</span>'; }).join('<br>');
+  } else {
+    title = isCheck ? 'Check failed' : 'Deployment failed';
+    message = escHtml(state.error || 'See the log below.') + (isCheck ? '' : ' No automatic retry was made.');
+  }
+  if (staging) details += (details ? '<br>' : '') + escHtml(String(staging.totalReplacements || 0)) + ' ID replacement(s) in ' + escHtml(String(staging.filesChanged || 0)) + ' copied file(s); the project folder was not changed.';
+  document.getElementById('deploySummaryIcon').textContent = ok ? '\u2713' : '!';
+  document.getElementById('deploySummaryTitle').textContent = title;
+  document.getElementById('deploySummaryMessage').innerHTML = message;
+  document.getElementById('deploySummaryDetails').innerHTML = details;
+  box.className = 'rebind-summary visible ' + (ok ? 'success' : 'failed');
+}
+
+// --- profiles ----------------------------------------------------------------------------
+async function loadDeployProfiles() {
+  deployProfilesLoadError = '';
+  try {
+    const resp = await fetch(API + '/api/deploy-profiles');
+    const data = await resp.json();
+    if (!resp.ok || !Array.isArray(data)) {
+      deployProfiles = [];
+      deployProfilesLoadError = (data && data.error) || 'Saved Deploy profiles could not be loaded.';
+    } else {
+      deployProfiles = data.filter(function(p) { return p && typeof p.name === 'string'; });
+    }
+  } catch (e) {
+    deployProfiles = [];
+    deployProfilesLoadError = 'Saved Deploy profiles could not be loaded: ' + e.message;
+  }
+  renderDeployProfileList();
+}
+
+function renderDeployProfileList() {
+  const list = document.getElementById('deployProfileList');
+  const info = document.getElementById('deployInfo');
+  if (deployProfilesLoadError) {
+    list.innerHTML = '<div class="list-empty">' + escHtml(deployProfilesLoadError) + '<br>Saving profiles is disabled so the saved file is not overwritten.</div>';
+    if (info && currentTab === 'deploy') info.style.display = 'none';
+    return;
+  }
+  if (deployProfiles.length === 0) {
+    list.innerHTML = '<div class="list-empty">No saved Deploy profiles yet.<br>A profile is optional: fill in the form and click <strong>Prepare</strong>.</div>';
+    if (info && currentTab === 'deploy') info.style.display = '';
+    return;
+  }
+  if (info && currentTab === 'deploy') info.style.display = 'none';
+  list.innerHTML = deployProfiles.map(function(p, index) {
+    return '<button type="button" class="profile-card' + (selectedDeployId === p.name ? ' selected' : '') + '" onclick="selectDeployProfileByIndex(' + index + ')">' +
+      '<span class="name">' + escHtml(p.name) + '</span><span class="ids">' +
+      '<span>' + escHtml(p.workspaceName || p.workspaceId || 'No workspace set') + '</span>' +
+      '<span class="mono" title="' + escHtml(p.pbipPath || '') + '">' + escHtml(p.pbipPath || 'No folder set') + '</span></span></button>';
+  }).join('');
+}
+
+function selectDeployProfileByIndex(index) {
+  const profile = deployProfiles[index];
+  if (profile) selectDeployProfile(profile.name);
+}
+
+function selectDeployProfile(name) {
+  const p = deployProfiles.find(function(x) { return x.name === name; });
+  if (!p) return;
+  selectedDeployId = name;
+  localStorage.setItem('deploy-selected', name);
+  document.getElementById('deployProfileName').value = p.name || '';
+  document.getElementById('deployPath').value = p.pbipPath || '';
+  document.getElementById('deployWorkspaceId').value = p.workspaceId || '';
+  if (p.workspaceId && p.workspaceName) rememberWorkspaceName(p.workspaceId, p.workspaceName);
+  setPickerText('dws', p.workspaceId ? (p.workspaceName || p.workspaceId) : '');
+  const types = arrayOf(p.itemTypes);
+  document.getElementById('deployItemModel').checked = types.length === 0 || types.indexOf('SemanticModel') >= 0;
+  document.getElementById('deployItemReport').checked = types.length === 0 || types.indexOf('Report') >= 0;
+  deployChoices = { workspaces: {}, dataflows: {} };
+  arrayOf(p.workspaceActions).forEach(function(a) { if (a && isValidGuid(a.id)) deployChoices.workspaces[a.id.toLowerCase()] = a.action; });
+  arrayOf(p.dataflowChoices).forEach(function(c) { if (c && isValidGuid(c.fromId) && isValidGuid(c.toId)) deployChoices.dataflows[c.fromId.toLowerCase()] = c.toId.toLowerCase(); });
+  clearDeployPlan();
+  setDeployNote('', '');
+  persistDeployForm();
+  document.getElementById('btnDeleteDeploy').disabled = false;
+  if (currentTab === 'deploy') document.getElementById('pageTitle').textContent = name;
+  renderDeployProfileList();
+  updateDeployButtons();
+}
+
+function openNewDeployProfile() {
+  selectedDeployId = -1;
+  localStorage.removeItem('deploy-selected');
+  document.getElementById('deployProfileName').value = '';
+  document.getElementById('deployPath').value = '';
+  document.getElementById('deployWorkspaceId').value = '';
+  setPickerText('dws', '');
+  document.getElementById('deployItemModel').checked = true;
+  document.getElementById('deployItemReport').checked = true;
+  deployChoices = { workspaces: {}, dataflows: {} };
+  clearDeployPlan();
+  setDeployNote('', '');
+  persistDeployForm();
+  document.getElementById('btnDeleteDeploy').disabled = true;
+  if (currentTab === 'deploy') document.getElementById('pageTitle').textContent = 'PBIP Deploy';
+  renderDeployProfileList();
+  updateDeployButtons();
+}
+
+function currentDeployProfile(name) {
+  const lists = deployChoiceLists();
+  return {
+    name: name,
+    pbipPath: document.getElementById('deployPath').value.trim(),
+    workspaceId: document.getElementById('deployWorkspaceId').value.trim(),
+    workspaceName: pickerSelectedText.dws || '',
+    itemTypes: deployItemTypes(),
+    workspaceActions: lists.workspaceActions,
+    dataflowChoices: lists.dataflowChoices
+  };
+}
+
+async function saveDeployProfile() {
+  if (deployProfilesLoadError) { alert(deployProfilesLoadError + '\nSaving is disabled so the saved file is not overwritten.'); return; }
+  const nameInput = document.getElementById('deployProfileName');
+  let name = nameInput.value.trim();
+  if (!name) {
+    name = 'Deploy-' + new Date().toISOString().slice(0, 10);
+    nameInput.value = name;
+  }
+  if (deployItemTypes().length === 0) { alert('Choose the semantic model, the report, or both.'); return; }
+  const profile = currentDeployProfile(name);
+  const next = deployProfiles.slice();
+  const index = next.findIndex(function(x) { return x.name === name; });
+  if (index >= 0) next[index] = profile; else next.push(profile);
+  if (!(await saveDeployProfilesToDisk(next))) return;
+  selectedDeployId = name;
+  localStorage.setItem('deploy-selected', name);
+  document.getElementById('btnDeleteDeploy').disabled = false;
+  if (currentTab === 'deploy') document.getElementById('pageTitle').textContent = name;
+  renderDeployProfileList();
+}
+
+async function deleteDeployProfile() {
+  if (!selectedDeployId || selectedDeployId === -1) return;
+  if (deployProfilesLoadError) { alert(deployProfilesLoadError + '\nSaving is disabled so the saved file is not overwritten.'); return; }
+  if (!confirm('Delete Deploy profile "' + selectedDeployId + '"?')) return;
+  const deletedName = selectedDeployId;
+  const next = deployProfiles.filter(function(p) { return p.name !== deletedName; });
+  if (!(await saveDeployProfilesToDisk(next))) return;
+  openNewDeployProfile();
+}
+
+// Sends the complete list; the page keeps its previous list unless the server confirms.
+async function saveDeployProfilesToDisk(nextProfiles) {
+  let data = null;
+  try {
+    const resp = await fetch(API + '/api/deploy-profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(nextProfiles) });
+    try { data = await resp.json(); } catch (e) { data = null; }
+    if (!resp.ok || !data || data.ok !== true) {
+      alert((data && data.error) || ('Profiles were not saved (HTTP ' + resp.status + ').'));
+      renderDeployProfileList();
+      return false;
+    }
+  } catch (e) {
+    alert('Profiles were not saved: ' + e.message);
+    renderDeployProfileList();
+    return false;
+  }
+  deployProfiles = nextProfiles;
+  renderDeployProfileList();
+  return true;
+}
+
+// ============================================================
 // UI helpers
 // ============================================================
 function setStatus(text, cls) {
@@ -3290,9 +4978,15 @@ function setStatus(text, cls) {
   badge.className = 'status-badge ' + (cls || '');
 }
 
+function logContainerId() {
+  if (currentTab === 'refresh') return 'logsRefresh';
+  if (currentTab === 'partition-refresh') return 'logsPartitionRefresh';
+  if (currentTab === 'deploy') return 'logsDeploy';
+  return 'logsRebind';
+}
+
 function clearLogs() {
-  const containerId = currentTab === 'refresh' ? 'logsRefresh' : (currentTab === 'partition-refresh' ? 'logsPartitionRefresh' : 'logsRebind');
-  document.getElementById(containerId).innerHTML = '';
+  document.getElementById(logContainerId()).innerHTML = '';
 }
 
 function resetRebindLogHeight() {
@@ -3337,8 +5031,7 @@ function initializeRebindLogResize() {
 }
 
 function addLogEntry(time, text, cls) {
-  const containerId = currentTab === 'refresh' ? 'logsRefresh' : (currentTab === 'partition-refresh' ? 'logsPartitionRefresh' : 'logsRebind');
-  const el = document.getElementById(containerId);
+  const el = document.getElementById(logContainerId());
   const div = document.createElement('div');
   div.className = 'log-entry';
   div.innerHTML = '<span class="log-time">' + escHtml(time) + '</span><span class="log-text' + (cls ? ' ' + cls : '') + '">' + escHtml(text) + '</span>';
@@ -3372,12 +5065,18 @@ function updateModelOnlyUI() {
 }
 
 function updateDot(id, status) {
-  const el = document.getElementById(id);
+  const cls = dotClassFor(status);
+  if (cls) document.getElementById(id).className = 'dot ' + cls;
+}
+
+function dotClassFor(status) {
+  // The progress dots and the run cards' dots: '' leaves a dot as it is (pending).
   const done = ['Success','Succeeded','Completed'];
   const fail = ['Failure','Failed','Cancelled','Disabled','Unknown'];
-  if (done.includes(status)) el.className = 'dot done';
-  else if (fail.includes(status)) el.className = 'dot failed';
-  else if (status && (status.indexOf('Running') === 0 || status.indexOf('InProgress') === 0)) el.className = 'dot active';
+  if (done.includes(status)) return 'done';
+  if (fail.includes(status)) return 'failed';
+  if (status && (status.indexOf('Running') === 0 || status.indexOf('InProgress') === 0)) return 'active';
+  return '';
 }
 
 function escHtml(s) {

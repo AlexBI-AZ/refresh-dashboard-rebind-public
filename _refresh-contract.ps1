@@ -3,8 +3,9 @@
 # Dot-sourced by _refresh-contract-tests.ps1 and, later, by the runner tests, so the
 # old producers and the new runner are checked against the same lists.
 
-# refresh-status.json: written by server.ps1 and the refresh worker, polled by the
-# Refresh tab (index.html pollStatus).
+# The status file of one Refresh tab run, refresh-runs\<id>\status.json: written by
+# server.ps1 when the run starts and by the runner from then on, polled by the Refresh
+# tab (index.html pollStatus) through /api/refresh/status?id=<id>. Each run has its own.
 $RefreshStatusFields = @(
     "running", "result", "startTime", "endTime", "durationSeconds", "logs",
     "dataflowStatus", "datasetStatus", "dataflowDetails", "semanticModelDetails",
@@ -25,6 +26,17 @@ $RefreshModelDetailUiFields = @("id", "name", "workspaceId", "workspaceName", "s
 $RefreshStatusResults = @("Succeeded", "Failed")
 $RefreshStatusDataflowFinal = @("Success", "Failed")
 $RefreshStatusModelFinal = @("Completed", "Failed", "Skipped")
+
+# refresh-runs\<id>\worker.json: the run record, written only by server.ps1 when it starts
+# the runner. pid and startTime are the names Test-RefreshWorkerAlive reads.
+$RefreshRunRecordFields = @("id", "name", "createdAt", "pid", "startTime", "dataflowKeys", "modelKeys")
+# One entry of GET /api/refresh/runs, rendered as a run card (index.html renderRefreshRunList).
+$RefreshRunListFields = @("id", "name", "live", "dataflowCount", "modelCount", "modelLabel", "status")
+# The entry's nested status: the effective run status cut to the fields a card needs.
+$RefreshRunListStatusFields = @(
+    "running", "result", "startTime", "endTime", "dataflowStatus", "datasetStatus",
+    "emailStatus", "emailWarning", "error"
+)
 
 # summary.json: written by the skill's invoke-refresh-report.ps1 into
 # %LOCALAPPDATA%\PowerBIChainedRefresh\runs\<run>\ and read by the validated

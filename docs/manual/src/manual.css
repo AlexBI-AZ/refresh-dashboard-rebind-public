@@ -3,7 +3,7 @@
    Accent = the panel's Refresh blue; Partition teal and Rebind violet mark their sections. */
 :root {
   --bg: #f5f7fb; --surface: #ffffff; --sunk: #eef1f7; --ink: #172033; --muted: #5b6579; --line: #dde2ec;
-  --accent: #2557d6; --accent-ink: #ffffff; --accent-soft: #e8eefc; --teal: #0f7a68; --violet: #6d3fd6;
+  --accent: #2557d6; --accent-ink: #ffffff; --accent-soft: #e8eefc; --teal: #0f7a68; --violet: #6d3fd6; --orange: #b4541a;
   --warn-bg: #fff6df; --warn-line: #e0a100; --ok-bg: #e9f7ef; --ok-line: #1f9d55; --code-bg: #eef1f6;
   --f-body: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --f-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
@@ -59,6 +59,7 @@ main { min-width: 0; }
 .block > h2 .n { color: var(--accent); margin-right: 10px; }
 .block.partition > h2 .n { color: var(--teal); }
 .block.rebind > h2 .n { color: var(--violet); }
+.block.deploy > h2 .n { color: var(--orange); }
 .block h3 { font-size: 19px; margin: 28px 0 8px; }
 .block p, .block > ul, .block > ol { max-width: 76ch; }
 .lede { font-size: 18px; color: var(--muted); max-width: 70ch; }
@@ -114,7 +115,7 @@ table.t { border-collapse: collapse; width: 100%; font-size: 14.5px; font-varian
 .fbox { background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 14px; display: grid; gap: 4px; align-content: start; }
 .fbox b { font-size: 14.5px; }
 .fbox span { color: var(--muted); font-size: 13px; }
-.fbox.v { background: #f1ecfd; } .fbox.g { background: var(--ok-bg); }
+.fbox.v { background: #f1ecfd; } .fbox.g { background: var(--ok-bg); } .fbox.o { background: #fbeee4; }
 .farrow { position: relative; }
 .farrow::before { content: ""; position: absolute; left: 2px; right: 6px; top: 50%; border-top: 2px solid var(--accent); }
 .farrow::after { content: ""; position: absolute; right: 1px; top: calc(50% - 5px); border: 6px solid transparent; border-left-color: var(--accent); border-right: 0; }

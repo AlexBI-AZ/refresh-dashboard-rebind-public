@@ -16,7 +16,11 @@
     5. Optionally saves the Power Automate flow URL as the user variable
        REFRESH_EMAIL_WEBHOOK_URL. The URL is never written to a file.
     6. Creates Desktop and Start menu shortcuts to launch-app.bat.
-    7. Runs a read-only readiness check, then opens the panel.
+    7. Sets up the Deploy tab: when no Python 3.9 to 3.14 is installed, installs Python 3.13
+       for the current user (winget, then the signed python.org installer), then creates
+       %LOCALAPPDATA%\PowerBIControlPanel\deploy-venv with fabric-cicd
+       (runtime\deploy-tools.ps1). A working setup is left as it is.
+    8. Runs a read-only readiness check, then opens the panel.
 
 .PARAMETER SignIn
     DeviceCode or Certificate. Answers the certificate question in advance. Certificate
@@ -25,6 +29,10 @@
 
 .PARAMETER SkipWebhook
     Does not ask for the Power Automate flow URL.
+
+.PARAMETER SkipDeployTools
+    Does not install Python or fabric-cicd. Deploy then cannot publish; the other tabs do
+    not need them.
 
 .PARAMETER NoLaunch
     Does not open the panel at the end.
@@ -40,6 +48,7 @@ param(
     [ValidateSet("", "DeviceCode", "Certificate")]
     [string]$SignIn = "",
     [switch]$SkipWebhook,
+    [switch]$SkipDeployTools,
     [switch]$NoLaunch,
     [switch]$CheckOnly,
     [switch]$DryRun
@@ -56,6 +65,8 @@ $script:SetupWebhookVariable = "REFRESH_EMAIL_WEBHOOK_URL"
 # The shared sign-in module: the readiness check asks it which mode this PC uses and
 # whether the certificate works, exactly as the panel and the refresh runner will.
 . (Join-Path $PSScriptRoot "runtime\powerbi-auth.ps1")
+# The Deploy tab's Python and fabric-cicd: the same steps as runtime\Install-DeployTools.ps1.
+. (Join-Path $PSScriptRoot "runtime\deploy-tools.ps1")
 
 # ------------------------------------------------------------------------------------
 # Output
@@ -417,6 +428,27 @@ function Invoke-SetupShortcuts {
     }
 }
 
+function Invoke-SetupDeployTools {
+    Write-SetupStep "Deploy tab: Python and fabric-cicd"
+    $change = { param([string]$Description, [scriptblock]$Action) Invoke-SetupChange $Description $Action }
+    $note = { param([string]$Text) Write-SetupInfo $Text }
+    try {
+        $result = Invoke-DeployToolsInstall -Change $change -Note $note -DryRun:$script:SetupDryRun
+    } catch {
+        Write-SetupFail "The Deploy tools could not be set up: $(Get-PowerBiSafeText $_)"
+        Write-SetupInfo "Refresh, Partition and Rebind work without them. Run setup.bat again to retry."
+        return
+    }
+    switch ($result.Status) {
+        "OK" { if (-not $script:SetupDryRun) { Write-SetupOk $result.Message } }
+        "WARN" { Write-SetupWarn $result.Message }
+        default {
+            Write-SetupFail $result.Message
+            Write-SetupInfo "Refresh, Partition and Rebind work without it."
+        }
+    }
+}
+
 # ------------------------------------------------------------------------------------
 # Readiness (read-only)
 # ------------------------------------------------------------------------------------
@@ -475,6 +507,14 @@ function Get-SetupReadiness {
     elseif ($webhook -notmatch '^https://') { & $add "Email" "WARN" "$($script:SetupWebhookVariable) does not start with https://" }
     else { & $add "Email" "OK" "flow URL saved as a user variable" }
 
+    # Deploy is one tab of four, so a missing Python is a warning, not "Not ready".
+    $deployInfo = $null
+    try { $deployInfo = Get-DeployPythonInfo } catch { $deployInfo = $null }
+    if ($null -eq $deployInfo) { & $add "Deploy" "WARN" "Python could not be checked; Deploy may not be able to publish" }
+    elseif (-not $deployInfo.available) { & $add "Deploy" "WARN" "no Python with fabric-cicd; Deploy cannot publish (Prepare works). Run setup.bat again." }
+    elseif ($deployInfo.warning) { & $add "Deploy" "WARN" "Python $($deployInfo.pythonVersion) ($($deployInfo.source)): $($deployInfo.warning)" }
+    else { & $add "Deploy" "OK" "Python $($deployInfo.pythonVersion) with fabric-cicd $($deployInfo.fabricCicdVersion) ($($deployInfo.source))" }
+
     $iconPath = Get-SetupIconPath
     $target = Join-Path $script:SetupRoot "launch-app.bat"
     $missingLinks = @(Get-SetupShortcutPaths | Where-Object { -not (Test-SetupShortcut -Path $_ -Target $target -IconPath $iconPath) })
@@ -509,6 +549,7 @@ function Invoke-Setup {
     param(
         [string]$SignIn,
         [switch]$SkipWebhook,
+        [switch]$SkipDeployTools,
         [switch]$NoLaunch,
         [switch]$CheckOnly
     )
@@ -541,6 +582,7 @@ function Invoke-Setup {
     Invoke-SetupSignIn -Choice $SignIn
     if (-not $SkipWebhook) { Invoke-SetupWebhook }
     Invoke-SetupShortcuts
+    if (-not $SkipDeployTools) { Invoke-SetupDeployTools }
 
     $readiness = Get-SetupReadiness
     Write-SetupReadiness $readiness
@@ -563,6 +605,6 @@ function Invoke-Setup {
 }
 
 if ($MyInvocation.InvocationName -ne ".") {
-    $outcome = Invoke-Setup -SignIn $SignIn -SkipWebhook:$SkipWebhook -NoLaunch:$NoLaunch -CheckOnly:$CheckOnly
+    $outcome = Invoke-Setup -SignIn $SignIn -SkipWebhook:$SkipWebhook -SkipDeployTools:$SkipDeployTools -NoLaunch:$NoLaunch -CheckOnly:$CheckOnly
     if ($outcome.Ready) { exit 0 } else { exit 2 }
 }

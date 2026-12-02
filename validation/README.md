@@ -84,6 +84,15 @@ run instead (`1` = the most recent). A usable run has a successful refresh, a po
 without query errors, and no FAIL verdict. A FAIL run becomes usable after someone
 accepts it by creating an empty `accepted.json` in its run folder.
 
+The shared runner has the same choice since v0.7.0: the Refresh tab's **Compare with**
+setting (saved in the profile) and `runtime\Invoke-RefreshRun.ps1 -BaselineRunsBack N`.
+It looks for earlier runner runs of the same semantic model in
+`%LOCALAPPDATA%\PowerBIChainedRefresh\runs` (not this script's run folders), counts only
+runs where that model refreshed, its after snapshot had no query errors, the same checks
+were used, and the verdict was not FAIL unless accepted with `accepted.json`, and keeps
+the snapshot it used as `validation-<n>-baseline.json`. When there are too few such runs
+it compares with the pre-refresh snapshot and the email says why.
+
 ### Deployments and baselines
 
 The default before snapshot is taken immediately before the refresh, so it already

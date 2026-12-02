@@ -111,6 +111,35 @@ Assert ($RefreshStatusResults -contains $doneMatch.Groups[1].Value) "The UI's su
 Assert ($RefreshStatusDataflowFinal -contains $doneMatch.Groups[2].Value) "The UI's dataflow success value should be in the contract"
 Assert ($RefreshStatusModelFinal -contains $doneMatch.Groups[3].Value) "The UI's model success value should be in the contract"; $checks++
 
+# --- parallel runs: run record, run list and run cards -------------------------------------
+Assert-Subset $RefreshRunListStatusFields $RefreshStatusFields "The run list's nested status"; $checks++
+$recordSets = Get-HashtableKeySets $serverAst @("dataflowKeys", "modelKeys")
+Assert ($recordSets.Count -ge 1) "server.ps1 should write a run record (worker.json)"
+foreach ($set in $recordSets) { Assert-SameSet $set $RefreshRunRecordFields "The server's run record" }
+$checks++
+$listEntryTables = @($serverAst.FindAll({
+    param($node)
+    if ($node -isnot [System.Management.Automation.Language.HashtableAst]) { return $false }
+    $keys = @($node.KeyValuePairs | ForEach-Object { $_.Item1.Extent.Text.Trim('"', "'") })
+    return ($keys -contains "live" -and $keys -contains "modelLabel")
+}, $true))
+Assert ($listEntryTables.Count -eq 1) "server.ps1 should build exactly one run list entry"
+$listEntryKeys = @($listEntryTables[0].KeyValuePairs | ForEach-Object { $_.Item1.Extent.Text.Trim('"', "'") })
+Assert-SameSet $listEntryKeys $RefreshRunListFields "The server's run list entry"; $checks++
+$statusPair = @($listEntryTables[0].KeyValuePairs | Where-Object { $_.Item1.Extent.Text.Trim('"', "'") -eq "status" })[0]
+$nestedStatus = $statusPair.Item2.Find({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true)
+Assert ($null -ne $nestedStatus) "The run list entry should build its nested status as a hashtable"
+$nestedKeys = @($nestedStatus.KeyValuePairs | ForEach-Object { $_.Item1.Extent.Text.Trim('"', "'") })
+Assert-SameSet $nestedKeys $RefreshRunListStatusFields "The run list entry's nested status"; $checks++
+$cards = [regex]::Match($html, 'function renderRefreshRunList\(runs\)[\s\S]*?\n\}')
+Assert $cards.Success "index.html should contain renderRefreshRunList"
+$cardFields = @([regex]::Matches($cards.Value, '\brun\.(\w+)') | ForEach-Object { $_.Groups[1].Value })
+Assert ($cardFields.Count -gt 0) "renderRefreshRunList should read the run list entries"
+Assert-Subset $cardFields $RefreshRunListFields "The run cards"
+$cardStatusFields = @([regex]::Matches($cards.Value, '\brun\.status\.(\w+)') | ForEach-Object { $_.Groups[1].Value })
+Assert ($cardStatusFields.Count -gt 0) "renderRefreshRunList should read the nested status"
+Assert-Subset $cardStatusFields $RefreshRunListStatusFields "The run cards' status"; $checks++
+
 # --- the email ------------------------------------------------------------------------------
 # Every refresh sends one format, New-ValidationEmailContent in validation\validation.ps1.
 # It reads the refresh items in the summary.json item shape.

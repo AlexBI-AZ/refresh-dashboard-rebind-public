@@ -5,6 +5,10 @@ rebind-status.json
 refresh-status.json
 refresh-worker.json
 partition-refresh-status.json
+refresh-runs/
+deploy-status.json
+deploy-promotion-status.json
+deploy.lock
 _rebind-worker.ps1
 rebind.lock
 *.rebind-tmp
@@ -16,6 +20,7 @@ _worker.ps1
 profiles.json
 rebind-profiles.json
 partition-refresh-profiles.json
+deploy-profiles.json
 
 # Validation configs name real workspaces, reports and model tables. Only the example ships.
 validation/reports/*.config.json
@@ -27,6 +32,11 @@ validation/reports/*.config.json
 HANDOFF*.md
 SECURITY_REVIEW.md
 CONVERGENCE*.md
+PLAN-*.md
+AUDIT-*.md
+AGENTS.md
+docs/handoff-history/
+Temp/
 *.pfx
 *.cer
 
@@ -34,3 +44,6 @@ CONVERGENCE*.md
 .env
 .env.*
 !.env.example
+
+# Validation tests read private report configs; they stay in the private repo.
+validation/tests/

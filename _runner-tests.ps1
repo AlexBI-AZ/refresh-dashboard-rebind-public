@@ -533,6 +533,68 @@ try {
     Assert ($body -match "Sales Model" -and $body -match "Second Model") "Each model has its own section"
     $checks++
 
+    # 21b. "Compare with": three runs of the same model share one runs folder. Each refresh
+    #      adds 4 rows to Sales. With -BaselineRunsBack 2 the third run compares its after
+    #      snapshot (112) with the first run's (104), not with its own before snapshot (108);
+    #      with 1 it uses the second run's (108). Without enough earlier runs it falls back
+    #      to the before snapshot and says so.
+    $sharedRoot = Join-Path $sandbox "baseline-runs\PowerBIChainedRefresh\runs"
+    $sharedStatus = Join-Path $sandbox "baseline-status.json"
+    $baselineRuns = @()
+    foreach ($step in @(@{ Before = 100; After = 104; Back = 0 }, @{ Before = 104; After = 108; Back = 0 }, @{ Before = 108; After = 112; Back = 2 }, @{ Before = 112; After = 116; Back = 1 })) {
+        Reset-FakeService
+        $script:FakeValidation.Before = @{ "Sales" = $step.Before; "Dim" = 10 }
+        $script:FakeValidation.After = @{ "Sales" = $step.After; "Dim" = 10 }
+        $result = Invoke-RefreshRun @byName -BaselineRunsBack $step.Back -RunsRoot $sharedRoot -StatusFile $sharedStatus -EmailModulePath $fakeEmailModule
+        Assert (-not $result.Failed) "Baseline run $($baselineRuns.Count + 1) succeeds"
+        $baselineRuns += [pscustomobject]@{ Result = $result; Body = $global:RunnerTestSent[0].HtmlBody }
+        Start-Sleep -Milliseconds 1100
+    }
+    $salesOf = {
+        param($runResult)
+        $compare = [System.IO.File]::ReadAllText((Join-Path $runResult.RunFolder "validation-1-compare.json")) | ConvertFrom-Json
+        $rows = @($compare.checks | Where-Object { $_.id -eq "rows_per_table" })[0]
+        return @($rows.months | Where-Object { $_.key -eq "Sales" })[0]
+    }
+    $first = Split-Path -Leaf $baselineRuns[0].Result.RunFolder
+    $second = Split-Path -Leaf $baselineRuns[1].Result.RunFolder
+    $third = Split-Path -Leaf $baselineRuns[2].Result.RunFolder
+    $twoBack = & $salesOf $baselineRuns[2].Result
+    Assert ([double]$twoBack.before -eq 104 -and [double]$twoBack.after -eq 112) "Two back compares 112 with the first run's 104 (got $($twoBack.before) -> $($twoBack.after))"
+    Assert (Test-Path -LiteralPath (Join-Path $baselineRuns[2].Result.RunFolder "validation-1-baseline.json")) "The snapshot used as the baseline is kept"
+    $model2 = @($baselineRuns[2].Result.Summary.Validation.Models)[0]
+    Assert ($model2.baselineRun -eq $first -and $model2.baseline -match "the run before the previous one") "The summary names the baseline run: $($model2.baseline)"
+    Assert ($baselineRuns[2].Body -match "the run before the previous one of this model \(run $([regex]::Escape($first))") "The email says what was compared with"
+    $oneBack = & $salesOf $baselineRuns[3].Result
+    Assert ([double]$oneBack.before -eq 112 -and [double]$oneBack.after -eq 116) "One back compares with the previous run's after snapshot (got $($oneBack.before) -> $($oneBack.after))"
+    Assert (@($baselineRuns[3].Result.Summary.Validation.Models)[0].baselineRun -eq $third) "One back is the run just before"
+    $default = @($baselineRuns[1].Result.Summary.Validation.Models)[0]
+    Assert ($default.baseline -eq "this run's pre-refresh snapshot" -and $default.baselineRun -eq "") "The default compares with the run's own starting point"
+    Assert ($baselineRuns[1].Body -match "this run&#39;s pre-refresh snapshot|this run's pre-refresh snapshot") "The default email keeps its wording"
+    # An accepted FAIL counts, an unaccepted one does not: mark the second run as FAIL.
+    $secondSummaryPath = Join-Path $baselineRuns[1].Result.RunFolder "summary.json"
+    $secondSummary = [System.IO.File]::ReadAllText($secondSummaryPath) | ConvertFrom-Json
+    $secondSummary.Validation.Models[0].overall = "FAIL"
+    [System.IO.File]::WriteAllText($secondSummaryPath, ($secondSummary | ConvertTo-Json -Depth 10))
+    $entry = [pscustomobject]@{ Model = [pscustomobject]@{ name = "Sales Model"; workspaceName = "Sales TEST" }; Config = [pscustomobject]@{ universal = $true } }
+    $skipFail = Find-RefreshValidationBaseline -RunsRoot $sharedRoot -Entry $entry -RunsBack 3
+    # Four runs, newest first: 4, 3, 2 (FAIL), 1. Three back skips run 2 and lands on run 1.
+    Assert ($skipFail.Folder -eq $first -and $skipFail.Found -eq 3) "An unaccepted FAIL run is skipped (got $($skipFail.Folder), found $($skipFail.Found))"
+    [System.IO.File]::WriteAllText((Join-Path $baselineRuns[1].Result.RunFolder "accepted.json"), "{}")
+    $accepted = Find-RefreshValidationBaseline -RunsRoot $sharedRoot -Entry $entry -RunsBack 3
+    Assert ($accepted.Folder -eq $second) "An accepted FAIL run counts again"
+    $otherChecks = Find-RefreshValidationBaseline -RunsRoot $sharedRoot -Entry ([pscustomobject]@{ Model = $entry.Model; Config = [pscustomobject]@{ configPath = "C:\x\sales.config.json" } }) -RunsBack 1
+    Assert ($null -eq $otherChecks.Snapshot -and $otherChecks.Found -eq 0) "Runs with other checks are not used"
+    # Not enough earlier runs: the starting point is used and the email says why.
+    Reset-FakeService
+    $run = Invoke-Scenario ($byName + @{ BaselineRunsBack = 2 })
+    Assert ($run.Error -eq "" -and -not $run.Result.Failed) "A run without earlier runs still succeeds: $($run.Error)"
+    $fallback = @($run.Result.Summary.Validation.Models)[0]
+    Assert ($fallback.baselineRun -eq "" -and $fallback.baseline -match "only 0 earlier usable run") "The fallback is recorded: $($fallback.baseline)"
+    Assert ($run.Log -match "WARNING: Validation of semantic model 'Sales Model': the run before the previous one was requested") "The fallback is logged"
+    Assert ($global:RunnerTestSent[0].HtmlBody -match "only 0 earlier usable run") "The email says why it used the starting point"
+    $checks++
+
     # 22. Another refresh of the model starts while the dataflows run (idle at the start,
     #     busy when the model is due): the run waits and then starts its own refresh.
     Reset-FakeService -BusySteps @($false, $true, $true, $false)

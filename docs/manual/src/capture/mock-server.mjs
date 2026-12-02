@@ -57,6 +57,98 @@ let partitionProfiles = [
     TableName: "Sales", Partitions: ["Sales 2025-01", "Sales 2025-02", "Sales 2025-03"] },
 ];
 
+// Deploy: the fictional project "SalesOverview" reads two dataflows from Contoso Sales TEST
+// and the shared Calendar dataflow. In Contoso Sales PROD, "Sales Orders" exists under the same
+// name, "Customers" is called "Customer Master", and Calendar does not exist (its workspace is
+// kept). The plan follows the same rules as runtime\deploy-core.ps1.
+let deployProfiles = [
+  { name: "Sales Overview: TEST to PROD", pbipPath: "D:\\Projects\\SalesOverview", workspaceId: WS.prod.id, workspaceName: WS.prod.name,
+    itemTypes: ["SemanticModel", "Report"], workspaceActions: [{ id: WS.shared.id, action: "keep" }], dataflowChoices: [] },
+];
+const PROD_DATAFLOWS = [
+  { id: id(312), name: "Customer Master" }, { id: id(314), name: "Inventory Snapshots" }, { id: id(311), name: "Sales Orders" },
+];
+const SOURCE_FLOWS = [
+  { id: id(301), name: "Sales Orders", ws: WS.test, references: 6 },
+  { id: id(302), name: "Customers", ws: WS.test, references: 3 },
+  { id: id(303), name: "Calendar", ws: WS.shared, references: 2 },
+];
+let deployRun = { kind: "", operationId: "" };
+function deployPlan(body) {
+  const actions = Object.fromEntries((body.workspaceActions || []).map((a) => [String(a.id).toLowerCase(), a.action]));
+  const choices = Object.fromEntries((body.dataflowChoices || []).map((c) => [String(c.fromId).toLowerCase(), String(c.toId).toLowerCase()]));
+  const target = WS.prod;
+  const blockers = [];
+  const workspaces = [WS.test, WS.shared].map((w) => ({
+    id: w.id, name: w.name, action: actions[w.id] === "keep" ? "keep" : "replace",
+    references: SOURCE_FLOWS.filter((f) => f.ws === w).reduce((n, f) => n + f.references, 0),
+    dataflowCount: SOURCE_FLOWS.filter((f) => f.ws === w).length, otherReferences: 0, otherKinds: [],
+  }));
+  const dataflows = SOURCE_FLOWS.map((f) => {
+    const action = workspaces.find((w) => w.id === f.ws.id).action;
+    const row = { id: f.id, name: f.name, workspaceId: f.ws.id, references: f.references, status: "", targetId: "", targetName: "", candidates: [] };
+    if (action === "keep") { row.status = "keep"; return row; }
+    const candidates = PROD_DATAFLOWS.filter((t) => t.name.toLowerCase() === f.name.toLowerCase());
+    row.candidates = candidates;
+    const chosen = PROD_DATAFLOWS.find((t) => t.id === choices[f.id]);
+    if (chosen) { row.status = candidates.length === 1 && candidates[0].id === chosen.id ? "matched" : "chosen"; row.targetId = chosen.id; row.targetName = chosen.name; }
+    else if (candidates.length === 1) { row.status = "matched"; row.targetId = candidates[0].id; row.targetName = candidates[0].name; }
+    else { row.status = "not-found"; blockers.push(`No dataflow in the target workspace matches '${f.name}'. Choose its target dataflow, or keep its source workspace unchanged.`); }
+    return row;
+  });
+  const replacements = workspaces.filter((w) => w.action === "replace").map((w) => ({ kind: "Workspace", from: w.id, to: target.id, label: w.name }))
+    .concat(dataflows.filter((d) => d.targetId).map((d) => ({ kind: "Dataflow", from: d.id, to: d.targetId, label: d.name })));
+  return {
+    root: body.pbipPath, target: { id: target.id, name: target.name }, itemTypes: body.itemTypes || ["SemanticModel", "Report"], fileCount: 46,
+    items: [
+      { type: "Report", name: "Sales Overview", folder: "SalesOverview.Report", selected: (body.itemTypes || ["Report"]).includes("Report"), action: "create", existingId: "", note: "Connects to the deployed semantic model 'Sales Overview'." },
+      { type: "SemanticModel", name: "Sales Overview", folder: "SalesOverview.SemanticModel", selected: (body.itemTypes || ["SemanticModel"]).includes("SemanticModel"), action: "update", existingId: id(207), note: "" },
+    ],
+    ignored: [], workspaces, dataflows, targetDataflows: PROD_DATAFLOWS, replacements, warnings: [], blockers,
+  };
+}
+const deployLogs = (kind) => {
+  const lines = [
+    [T(21, 30, 4), `${kind === "check" ? "Check (nothing is published)" : "Deploy"} to workspace 'Contoso Sales PROD' (${WS.prod.id}) with fabric-cicd.`],
+    [T(21, 30, 5), "Copied 46 file(s) to a temporary folder (the project folder is not changed)."],
+    [T(21, 30, 5), "  Dataflow 'Customers': 3 replacement(s)"],
+    [T(21, 30, 5), "  Dataflow 'Sales Orders': 6 replacement(s)"],
+    [T(21, 30, 5), "  Workspace 'Contoso Sales TEST': 9 replacement(s)"],
+    [T(21, 30, 5), "Replaced 18 ID occurrence(s) in 3 file(s); no old ID is left in the copy."],
+  ];
+  if (kind === "check") {
+    return lines.concat([
+      [T(21, 30, 8), "[check] SemanticModel 'Sales Overview' would be updated"],
+      [T(21, 30, 8), "[check] Report 'Sales Overview' would be created"],
+      [T(21, 30, 8), "=== CHECK PASSED ==="],
+      [T(21, 30, 8), "fabric-cicd read the target workspace and the copied items. Nothing was published."],
+    ]);
+  }
+  return lines.concat([
+    [T(21, 30, 9), "[info]   21:30:09 - Publishing SemanticModel 'Sales Overview'"],
+    [T(21, 30, 21), "21:30:21 - Published SemanticModel 'Sales Overview'"],
+    [T(21, 30, 21), "[info]   21:30:21 - Publishing Report 'Sales Overview'"],
+    [T(21, 30, 34), "21:30:34 - Published Report 'Sales Overview'"],
+    [T(21, 30, 34), "=== DEPLOYED ==="],
+    [T(21, 30, 34), `  SemanticModel 'Sales Overview' -> ${id(207)}`],
+    [T(21, 30, 34), `  Report 'Sales Overview' -> ${id(407)}`],
+    [T(21, 30, 34), "Next: refresh the semantic model in the target workspace. Until then the workspace list keeps showing the last data refresh date. Dataflows are not published by Deploy. A newly created model also needs its data source credentials in the Power BI service."],
+  ]);
+};
+function deployStatus() {
+  if (!deployRun.kind) return { operationId: "", phase: "idle", running: false, error: "", logs: [] };
+  const check = deployRun.kind === "check";
+  return {
+    operationId: deployRun.operationId, kind: deployRun.kind, phase: "done", running: false, error: "",
+    target: { id: WS.prod.id, name: WS.prod.name },
+    staging: { filesCopied: 46, filesChanged: 3, totalReplacements: 18 },
+    published: check
+      ? [{ type: "SemanticModel", name: "Sales Overview", id: id(207), action: "update" }, { type: "Report", name: "Sales Overview", id: "", action: "create" }]
+      : [{ type: "SemanticModel", name: "Sales Overview", id: id(207) }, { type: "Report", name: "Sales Overview", id: id(407) }],
+    logs: deployLogs(deployRun.kind).map(([time, text]) => ({ time, text })),
+  };
+}
+
 let refreshMode = "idle";
 const T = (h, m, s) => `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 const runLogs = [
@@ -140,6 +232,24 @@ http.createServer(async (req, res) => {
   }
   if (p === "/api/rebind-profiles") return req.method === "POST" ? json(res, 200, { ok: true }) : json(res, 200, []);
   if (p === "/api/rebind/status") return json(res, 200, { running: false, phase: "idle", logs: [] });
+  if (p === "/api/deploy-profiles") {
+    if (req.method === "POST") { const b = await readBody(req); if (Array.isArray(b)) deployProfiles = b; return json(res, 200, { ok: true }); }
+    return json(res, 200, deployProfiles);
+  }
+  if (p === "/api/deploy/environment") {
+    return json(res, 200, { available: true, pythonPath: "", source: "panel environment", pythonVersion: "3.12.8", fabricCicdVersion: "1.4.0", expectedVersion: "1.4.0", warning: "", error: "", installHint: "" });
+  }
+  if (p === "/api/deploy/prepare") {
+    const b = (await readBody(req)) || {};
+    const plan = deployPlan(b);
+    return json(res, 200, { ok: true, planId: "mock-plan-" + plan.replacements.length + "-" + plan.blockers.length, plan });
+  }
+  if (p === "/api/deploy/run") {
+    const b = (await readBody(req)) || {};
+    deployRun = { kind: b.checkOnly ? "check" : "deploy", operationId: "mock-op-" + Date.now() };
+    return json(res, 200, { ok: true, operationId: deployRun.operationId });
+  }
+  if (p === "/api/deploy/status") return json(res, 200, deployStatus());
   if (p === "/api/refresh/start") { refreshMode = "running"; return json(res, 200, { ok: true }); }
   if (p === "/api/refresh/status") return json(res, 200, refreshStatus());
   if (p === "/api/partition-refresh/status") return json(res, 200, partitionState);

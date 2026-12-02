@@ -127,6 +127,25 @@ async function main() {
   assert.equal(saved.WorkspaceName, 'Contoso TEST');
   checks++;
 
+  // 4b. "Compare with": saved in the profile, restored, sent with Start; old profiles and
+  //     anything unknown read as 0 (this run's own starting point).
+  assert.equal(saved.BaselineRunsBack, 0, 'a profile without the setting compares with the starting point');
+  element('baselineRunsBack').value = '2';
+  const savedTwo = JSON.parse(run("JSON.stringify(buildRefreshProfile('X', validateNotifyEmails(true), getSemanticModelValidation()))"));
+  assert.equal(savedTwo.BaselineRunsBack, 2);
+  await run('startRefresh()');
+  assert.equal(startBody.BaselineRunsBack, 2, 'Start sends the choice');
+  run("profiles.push({ name: 'Two back', WorkspaceId: '" + WS_TEST + "', DataflowIds: [], SemanticModels: [{ WorkspaceId: '" + WS_TEST + "', DatasetId: '" + MODEL + "' }], BaselineRunsBack: 1 })");
+  run("selectProfile('Two back')");
+  assert.equal(element('baselineRunsBack').value, '1', 'selecting a profile restores its choice');
+  run("selectProfile('Named')");
+  assert.equal(element('baselineRunsBack').value, '0', 'a profile without the setting resets it');
+  element('baselineRunsBack').value = '7';
+  assert.equal(run('baselineRunsBackValue()'), 0, 'an unknown value reads as 0');
+  element('baselineRunsBack').value = '0';
+  run("profiles = profiles.filter(p => p.name !== 'Two back')");
+  checks++;
+
   // 5. Picking a report adds its model and the dataflows it reads from, once.
   run("dataflows = []; semanticModels = []; document.getElementById('workspaceId').value = ''");
   run("pickWorkspace({ id: '" + WS_TEST + "', name: 'Contoso TEST' })");

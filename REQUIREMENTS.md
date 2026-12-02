@@ -4,13 +4,24 @@ This document defines the required behavior for the local Power BI Refresh & Reb
 
 ## 1. Product boundaries
 
-The dashboard contains three independent functions:
+The dashboard contains four independent functions:
 
 - **Rebind** edits GUID references in local PBIP project files. It must work without Microsoft authentication, an access token, MSAL.PS, or internet access.
 - **Refresh** calls the Power BI REST API. It requires MSAL.PS, internet access, and an authenticated Microsoft account with the necessary Power BI permissions.
 - **Partition Refresh** submits an enhanced refresh for exact historical partitions and monitors the accepted request by ID. It shares Refresh authentication but has independent profiles, status, polling, and logs.
+- **Deploy** publishes the semantic model and report of a local PBIP folder to a workspace with Microsoft's fabric-cicd library. It shares Refresh authentication and additionally needs Python 3.9-3.14 with the fabric-cicd version in `runtime\deploy-requirements.txt`. Refresh, Partition Refresh and Rebind must keep working without Python.
 
 Authentication required by Refresh must never block access to Rebind.
+
+### Deploy contract
+
+- The PBIP folder is only read. IDs are replaced in a temporary copy, which is deleted after every run.
+- Prepare is read-only (Power BI GET requests and local reads). It lists the `.platform` items, hashes every item file except the `.pbi` cache, and pairs each `dataflowId` with the `workspaceId` before it in the same file.
+- A source workspace is either replaced by the target as a whole, or kept as a whole. Every dataflow of a replaced workspace must have a target dataflow: matched by exact name (trimmed, case-insensitive) or chosen by the user. Unresolved dataflows, duplicate same-named target items, a report whose model is neither deployed nor in the target, unreadable files and chained replacements block Check and Deploy.
+- Check and Deploy accept only the current plan ID, at most one hour old. A real Deploy needs a confirmation in the page and uses the plan once. One deployment runs at a time (`deploy.lock`).
+- The worker refuses to run when any reviewed file changed, appeared or disappeared after Prepare, replaces all IDs in one case-insensitive pass that keeps each file's encoding, and verifies that no old ID remains before fabric-cicd starts.
+- fabric-cicd runs with workspace folder publishing disabled, without `parameter.yml`, without file logging, and without orphan removal. Check reads the target workspace and the copied items and publishes nothing.
+- The Fabric token travels only in the worker's environment and on Python's standard input; it is never written to a file, a command line, the status or the log.
 
 ### Partition Refresh contract
 
@@ -171,4 +182,6 @@ The implementation is acceptable only when all of the following pass:
 - `index.html` - Refresh/Rebind UI, authentication action, technical logs, and plain-language summaries.
 - `README.md` - user instructions.
 - `setup.bat` and `setup.ps1` - per-user setup and readiness check; `_setup-tests.ps1` tests them offline.
+- `runtime\deploy-core.ps1`, `runtime\Invoke-DeployRun.ps1`, `runtime\fabric_deploy.py` - Deploy; `_deploy-tests.ps1` and `_deploy-ui-tests.js` test it offline.
+- `runtime\deploy-tools.ps1` - installs what Deploy needs for the current user: Python 3.13 when no 3.9-3.14 is found (winget, then the python.org installer after its Python Software Foundation signature is checked) and the `deploy-venv` environment with fabric-cicd. `setup.ps1` runs it as a setup step (`-SkipDeployTools` skips it); `runtime\Install-DeployTools.ps1` runs it alone. `_setup-tests.ps1` tests every path with fakes.
 
