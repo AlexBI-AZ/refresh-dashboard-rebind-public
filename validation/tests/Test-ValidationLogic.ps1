@@ -242,8 +242,63 @@ try {
     Assert-That "structure query error is shown, verdict unchanged" ($sErrorCompare.overall -eq "PASS" -and $sErrorMail.HtmlBody -match 'Measures could not be read \(after: \(400\) Bad Request\)')
     Assert-That "no structure in either snapshot: no section" (@($same.structure).Count -eq 0 -and -not ($mail.HtmlBody -match 'Model structure'))
 
+    # --- Members (segments, markets): counts, added and removed names
+    $mConfig = [pscustomobject]@{
+        workspaceName = "WS"; reportName = "R"
+        checks = @(
+            [pscustomobject]@{ id = "segments"; label = "Segments"; kind = "members"; query = "EVALUATE x"; keyField = "Seg[Segment]" },
+            [pscustomobject]@{ id = "markets"; label = "Markets"; kind = "members"; query = "EVALUATE y"; keyField = "Markets[Market name]"; removedVerdict = "FAIL" }
+        )
+    }
+    function Invoke-ValidationQuery {
+        param($WorkspaceId, $DatasetId, $Headers, $Query)
+        if ($Query -eq "EVALUATE x") { return @([pscustomobject]@{ "Seg[Segment]" = "B" }, [pscustomobject]@{ "Seg[Segment]" = "A" }, [pscustomobject]@{ "Seg[Segment]" = "A" }, [pscustomobject]@{ "Seg[Segment]" = $null }) }
+        return @([pscustomobject]@{ "Markets[Market name]" = "M1" })
+    }
+    $mSnapshot = Get-ValidationSnapshot -Config $mConfig -Target ([pscustomobject]@{ modelWorkspaceId = "w"; datasetId = "d" }) -Headers @{}
+    $mSeg = @($mSnapshot.checks | Where-Object { $_.id -eq "segments" })[0]
+    Assert-That "members snapshot keeps distinct sorted names" ($mSeg.status -eq "Ok" -and (@($mSeg.values | ForEach-Object { $_.key }) -join "|") -eq "|A|B" -and $mSeg.rowCount -eq 3) ((@($mSeg.values | ForEach-Object { $_.key }) -join "|"))
+
+    function New-MembersSnapshot {
+        param([string[]]$Segments, [string[]]$Markets)
+        [pscustomobject]@{ capturedAt = "2026-12-07T10:00:00"; workspaceName = "WS"; reportName = "R"; checks = @(
+            [pscustomobject]@{ id = "segments"; label = "Segments"; kind = "members"; status = "Ok"; error = ""; value = $null; values = @($Segments | ForEach-Object { [pscustomobject]@{ key = $_ } }); rowCount = @($Segments).Count },
+            [pscustomobject]@{ id = "markets"; label = "Markets"; kind = "members"; status = "Ok"; error = ""; value = $null; values = @($Markets | ForEach-Object { [pscustomobject]@{ key = $_ } }); rowCount = @($Markets).Count }
+        ) }
+    }
+    $mBefore = New-MembersSnapshot -Segments @("Hospital", "Retail", "Clinic") -Markets @("Cardio", "Onco")
+    $mSame = Compare-ValidationSnapshots -Before $mBefore -After (Copy-Object $mBefore) -Config $mConfig
+    $mSameSeg = Get-Check $mSame "segments"
+    Assert-That "members unchanged: PASS, No changes" ($mSame.overall -eq "PASS" -and $mSameSeg.before -eq 3 -and $mSameSeg.after -eq 3 -and $mSameSeg.message -eq "No changes")
+
+    $mAfter = New-MembersSnapshot -Segments @("Hospital", "Retail", "Vaccines", "Oncology <new>") -Markets @("Cardio", "Onco", "Diabetes")
+    $mCompare = Compare-ValidationSnapshots -Before $mBefore -After $mAfter -Config $mConfig
+    $mSegChange = Get-Check $mCompare "segments"
+    $mMarketChange = Get-Check $mCompare "markets"
+    Assert-That "members removed: WARN by default" ($mSegChange.verdict -eq "WARN" -and (@($mSegChange.removed) -join "|") -eq "Clinic" -and (@($mSegChange.added) -join "|") -eq "Oncology <new>|Vaccines" -and $mSegChange.delta -eq 1) $mSegChange.message
+    Assert-That "members added only: PASS" ($mMarketChange.verdict -eq "PASS" -and (@($mMarketChange.added) -join "|") -eq "Diabetes" -and @($mMarketChange.removed).Count -eq 0) $mMarketChange.message
+    $mMail = New-ValidationEmailContent -Compare $mCompare -Config $mConfig -RefreshSummary $null -RunFolder $temp -StartedAt (Get-Date).AddHours(-1) -EndedAt (Get-Date)
+    Assert-That "members email shows counts and names" ($mMail.HtmlBody -match '>3</td>' -and $mMail.HtmlBody -match '>4</td>' -and $mMail.HtmlBody -match '>\+1</td>' -and $mMail.HtmlBody -match 'Added \(2\): Oncology &lt;new&gt;, Vaccines<br>Removed \(1\): Clinic' -and $mMail.HtmlBody -match 'Added \(1\): Diabetes')
+
+    $mLost = New-MembersSnapshot -Segments @("Hospital", "Retail", "Clinic") -Markets @("Cardio")
+    $mLostCompare = Compare-ValidationSnapshots -Before $mBefore -After $mLost -Config $mConfig
+    Assert-That "members removedVerdict FAIL is honoured" ((Get-Check $mLostCompare "markets").verdict -eq "FAIL" -and $mLostCompare.overall -eq "FAIL")
+    $mEmpty = New-MembersSnapshot -Segments @() -Markets @("Cardio", "Onco")
+    $mEmptySeg = Get-Check (Compare-ValidationSnapshots -Before $mBefore -After $mEmpty -Config $mConfig) "segments"
+    Assert-That "members empty after refresh: FAIL" ($mEmptySeg.verdict -eq "FAIL" -and $mEmptySeg.after -eq 0 -and $mEmptySeg.message -match 'No values after refresh') $mEmptySeg.message
+    $mNoBefore = New-MembersSnapshot -Segments @() -Markets @()
+    $mFirst = Get-Check (Compare-ValidationSnapshots -Before $mNoBefore -After $mBefore -Config $mConfig) "segments"
+    Assert-That "members with an empty before: all added, PASS" ($mFirst.verdict -eq "PASS" -and @($mFirst.added).Count -eq 3)
+    $many = @(1..25 | ForEach-Object { "S{0:D2}" -f $_ })
+    $manyText = Format-ValidationMemberList $many
+    Assert-That "members long list is cut after 20" ($manyText -match 'S20 and 5 more$' -and -not ($manyText -match 'S21')) $manyText
+    Assert-That "members blank name shows as (blank)" ((Format-ValidationMemberList @("", "A")) -eq "(blank), A")
+    $mHistory = Join-Path $temp "members-history.csv"
+    Add-ValidationHistory -Path $mHistory -Compare $mCompare -RunFolder $temp -WorkspaceName "WS" -ReportName "R"
+    Assert-That "members history row carries counts" ((Get-Content -LiteralPath $mHistory -Raw) -match 'segments,WARN,3,4,')
+
     # --- Safe text
-    $safe = Get-ValidationSafeText "Authorization: Bearer abc.def.ghi failed`r`nnext https://x/y?sp=1&sig=SECRETVALUE&a=b"
+    $safe =Get-ValidationSafeText "Authorization: Bearer abc.def.ghi failed`r`nnext https://x/y?sp=1&sig=SECRETVALUE&a=b"
     Assert-That "safe text removes secrets" (-not ($safe -match 'abc\.def|SECRETVALUE') -and -not $safe.Contains("`n")) $safe
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

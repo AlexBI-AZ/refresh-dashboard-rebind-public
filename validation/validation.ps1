@@ -441,6 +441,11 @@ function Get-ValidationSnapshot {
                 }
                 $entry.values = $items
                 $entry.rowCount = $items.Count
+            } elseif ([string]$check.kind -eq "members") {
+                # A list of names (segments, markets): only the distinct keys are kept.
+                $keys = @($rows | ForEach-Object { [string](Get-ValidationRowValue -Row $_ -Field ([string]$check.keyField)) } | Sort-Object -Unique)
+                $entry.values = @($keys | ForEach-Object { [pscustomobject][ordered]@{ key = $_ } })
+                $entry.rowCount = $keys.Count
             } else {
                 $row = @($rows)[0]
                 $entry.value = Get-ValidationRowValue -Row $row -Field ([string]$check.valueField)
@@ -647,6 +652,15 @@ function Compare-ValidationStructure {
     return $results
 }
 
+function Format-ValidationMemberList {
+    # Names for a members check message: an empty name shows as (blank), and a long
+    # list is cut after -Max names with "and N more".
+    param([string[]]$Names, [int]$Max = 20)
+    $names = @($Names | ForEach-Object { if ([string]::IsNullOrWhiteSpace($_)) { "(blank)" } else { $_ } })
+    if ($names.Count -le $Max) { return ($names -join ", ") }
+    return (($names | Select-Object -First $Max) -join ", ") + " and $($names.Count - $Max) more"
+}
+
 function Get-ValidationWorstVerdict {
     param([string[]]$Verdicts)
     if (@($Verdicts) -contains "FAIL") { return "FAIL" }
@@ -826,6 +840,37 @@ function Compare-ValidationSnapshots {
                 }
                 $attention = @($rows | Where-Object { $_.verdict -ne "PASS" })
                 if ($attention.Count -gt 0) { $result.message = (($attention | ForEach-Object { $_.key }) -join ", ") + " need attention" }
+            }
+            "members" {
+                # A list of names (segments, markets). Before and After are the counts;
+                # the names that appeared or disappeared are kept in added and removed.
+                # A removed name gives removedVerdict (default WARN), an added one
+                # addedVerdict (default PASS), and an empty list after the refresh FAILs.
+                $beforeKeys = @($beforeCheck.values | ForEach-Object { [string]$_.key } | Sort-Object -Unique)
+                $afterKeys = @($afterCheck.values | ForEach-Object { [string]$_.key } | Sort-Object -Unique)
+                $added = @($afterKeys | Where-Object { $beforeKeys -notcontains $_ })
+                $removed = @($beforeKeys | Where-Object { $afterKeys -notcontains $_ })
+                $removedVerdict = "WARN"
+                $addedVerdict = "PASS"
+                if ($null -ne $configCheck) {
+                    if (-not [string]::IsNullOrWhiteSpace([string]$configCheck.removedVerdict)) { $removedVerdict = [string]$configCheck.removedVerdict }
+                    if (-not [string]::IsNullOrWhiteSpace([string]$configCheck.addedVerdict)) { $addedVerdict = [string]$configCheck.addedVerdict }
+                }
+                $result.before = [double]$beforeKeys.Count
+                $result.after = [double]$afterKeys.Count
+                $result.delta = $result.after - $result.before
+                $result["added"] = $added
+                $result["removed"] = $removed
+                $verdicts = @("PASS")
+                if ($removed.Count -gt 0) { $verdicts += $removedVerdict }
+                if ($added.Count -gt 0) { $verdicts += $addedVerdict }
+                if ($afterKeys.Count -eq 0) { $verdicts += "FAIL" }
+                $result.verdict = Get-ValidationWorstVerdict $verdicts
+                $parts = @()
+                if ($afterKeys.Count -eq 0) { $parts += "No values after refresh" }
+                if ($added.Count -gt 0) { $parts += "Added: " + (Format-ValidationMemberList $added) }
+                if ($removed.Count -gt 0) { $parts += "Removed: " + (Format-ValidationMemberList $removed) }
+                $result.message = if ($parts.Count -gt 0) { $parts -join ". " } else { "No changes" }
             }
             "scalar_date" {
                 $oldDate = ConvertTo-ValidationDate $beforeCheck.value
@@ -1227,6 +1272,21 @@ function Get-ValidationSectionHtml {
       $unchangedLine
 "@
             }
+        } elseif ([string]$check.kind -eq "members") {
+            # Counts of names; the note names what was added and removed.
+            $beforeText = Format-ValidationNumber $check.before "N0"
+            $afterText = Format-ValidationNumber $check.after "N0"
+            if ($null -ne $check.delta) {
+                $delta = [double]$check.delta
+                $changeText = if ($delta -gt 0) { "+" + (Format-ValidationNumber $delta "N0") } else { Format-ValidationNumber $delta "N0" }
+            }
+            $addedNames = @($check.added)
+            $removedNames = @($check.removed)
+            $lines = @()
+            if ($addedNames.Count -gt 0) { $lines += "Added ($($addedNames.Count)): " + (Format-ValidationMemberList $addedNames) }
+            if ($removedNames.Count -gt 0) { $lines += "Removed ($($removedNames.Count)): " + (Format-ValidationMemberList $removedNames) }
+            if ($null -ne $check.after -and [double]$check.after -eq 0) { $lines = @("No values after refresh") + $lines }
+            $noteText = if ($lines.Count -gt 0) { $lines -join [Environment]::NewLine } else { "No changes" }
         } elseif ([string]$check.kind -eq "scalar_date") {
             $beforeText = if ([string]::IsNullOrWhiteSpace([string]$check.before)) { "-" } else { ConvertTo-ValidationHtml ([string]$check.before) }
             $afterText = if ([string]::IsNullOrWhiteSpace([string]$check.after)) { "-" } else { ConvertTo-ValidationHtml ([string]$check.after) }
@@ -1239,7 +1299,8 @@ function Get-ValidationSectionHtml {
 
         $note = ""
         if (-not [string]::IsNullOrWhiteSpace($noteText)) {
-            $note = "<div style=`"color:#6b7280;font-size:12px;`">$(ConvertTo-ValidationHtml $noteText)</div>"
+            $noteHtml = (ConvertTo-ValidationHtml $noteText) -replace "\r?\n", "<br>"
+            $note = "<div style=`"color:#6b7280;font-size:12px;`">$noteHtml</div>"
         }
         $validationRows += "<tr>" +
             "<td style=`"$tdStyle`vertical-align:top;`">$(ConvertTo-ValidationHtml $check.label)$note</td>" +

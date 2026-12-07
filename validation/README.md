@@ -201,7 +201,8 @@ with copy-ready examples and a prompt for an AI assistant.
 
 Each check has:
 
-- `kind`: `scalar`, `scalar_date`, `table`, or `table_rows` (rows per table, no query)
+- `kind`: `scalar`, `scalar_date`, `table`, `members` (a list of names, see below), or
+  `table_rows` (rows per table, no query)
 - `query`: DAX evaluated through `executeQueries`; `{monthsBack}` is replaced for tables
 - `warnPercent` / `failPercent`: absolute percent change thresholds
 - `format`: `N0`, `N2` and so on; `dateFormat` for dates
@@ -211,6 +212,17 @@ Each check has:
 - `showMonths` (tables): `false` keeps the month-by-month table out of the email. The
   check still runs and decides its verdict, and the months that need attention are named
   in its row of the checks table. The example shows only the Sales Amount table.
+- `members`: the query returns one row per name in the column `keyField`, for example
+  the segments or markets that have data. The email shows the count before and after
+  and, in the note, the names that were added and removed (20 at most per list, then
+  "and N more"; an empty name shows as "(blank)"). A removed name gives
+  `removedVerdict` (default `WARN`), an added name `addedVerdict` (default `PASS`), and
+  an empty list after the refresh is FAIL. Names are compared without regard to case,
+  as DAX does. For example, the regions that have sales (`SUMMARIZE` over the fact
+  table keeps only the names that have rows, unlike `VALUES` on the dimension):
+
+      "query": "EVALUATE SUMMARIZE('Sales', 'Region'[Region Name])",
+      "keyField": "Region[Region Name]"
 
 The email starts with the refresh card: header with the result mark, start, finish,
 duration and the refresh table. Below it, a validation block in the same style has its
