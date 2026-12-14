@@ -40,6 +40,8 @@ function element(id) {
 const calls = [];
 let signedIn = true;
 let startBody = null;
+let authStatus = null;
+let deviceLoginError = '';
 const responses = {
   '/api/catalog/workspaces': () => ({ ok: true, workspaces: [{ id: WS_DEV, name: 'Contoso DEV' }, { id: WS_TEST, name: 'Contoso TEST' }] }),
   '/api/catalog/items': () => ({ ok: true, warnings: [],
@@ -58,9 +60,17 @@ const profilesFixture = [
     SemanticModels: [{ WorkspaceId: WS_TEST, DatasetId: MODEL, Name: 'Sales Dashboard', WorkspaceName: 'Contoso TEST' }], NotifyEmails: '' }
 ];
 async function fakeFetch(url, options) {
-  const path = String(url).replace('http://localhost', '').split('?')[0];
+  const [path, query] = String(url).replace('http://localhost', '').split('?');
   calls.push((options && options.method || 'GET') + ' ' + path);
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  if (path === '/api/auth/status' && authStatus) return reply(200, authStatus);
+  if (path === '/api/auth/login') {
+    if (query !== 'mode=delegated') return reply(401, { error: 'Certificate rejected' });
+    if (deviceLoginError) return reply(401, { error: deviceLoginError });
+    authStatus = { authenticated: true, msalAvailable: true, authMode: 'delegated' };
+    signedIn = true;
+    return reply(200, { ok: true });
+  }
   if (path === '/api/profiles') return reply(200, JSON.parse(JSON.stringify(profilesFixture)));
   if (path === '/api/refresh/start') { startBody = JSON.parse(options.body); return reply(400, { ok: false, error: 'stopped by the test' }); }
   if (path.startsWith('/api/catalog/')) {
@@ -207,6 +217,24 @@ async function main() {
   element('manualDataflowId').value = 'not-a-guid';
   run('addDataflowById()');
   assert.match(element('manualAddError').textContent, /valid GUID/);
+  checks++;
+
+  authStatus = { authenticated: false, msalAvailable: true, authMode: 'service-principal', error: 'Certificate rejected' };
+  await run('checkAuth()');
+  assert.match(element('authMessage').textContent, /Certificate rejected/);
+  assert.equal(element('btnAuthDevice').hidden, false, 'a certificate error offers device sign-in');
+  await run('authenticateRefresh()');
+  assert.equal(element('btnAuth').textContent, 'Try the certificate again');
+  assert.equal(element('btnAuthDevice').disabled, false, 'a failed certificate retry leaves device sign-in available');
+  deviceLoginError = 'Device sign-in cancelled';
+  await run('authenticateRefresh(true)');
+  assert.match(element('authMessage').textContent, /Device sign-in cancelled/);
+  assert.equal(element('btnAuthDevice').disabled, false, 'device sign-in can be retried');
+  deviceLoginError = '';
+  await run('authenticateRefresh(true)');
+  assert.equal(element('authBadge').textContent, 'Signed in (device code)');
+  assert.equal(element('authBanner').style.display, 'none');
+  assert.equal(element('btnStart').disabled, false);
   checks++;
 
   console.log('Name picker UI tests OK (' + checks + ' checks)');

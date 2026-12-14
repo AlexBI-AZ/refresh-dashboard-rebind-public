@@ -56,9 +56,8 @@ try {
     Write-Host "For Refresh, install with: Install-Module -Name MSAL.PS -Scope CurrentUser -Force" -ForegroundColor Gray
 }
 # All Power BI sign-in goes through runtime\powerbi-auth.ps1, the same module the refresh
-# worker renews its token with: the certificate (service principal) when it is configured,
-# otherwise a device-code sign-in kept in that module's encrypted cache. One run therefore
-# never switches identity between start and renewal.
+# worker renews its token with. A run uses the panel's sign-in method at launch for
+# renewal and email, even if the panel switches methods later.
 . (Join-Path $scriptDir "runtime\powerbi-auth.ps1")
 # Read-only lookups behind the Refresh tab's name pickers (workspaces, reports, semantic
 # models, dataflows, lineage). Same engine as the runner; see Invoke-CatalogRequest.
@@ -106,40 +105,73 @@ Write-Host ""
 # ============================================================
 # Helpers
 # ============================================================
+function New-PanelAuthContext {
+    param([string]$Mode)
+
+    # The shared module resolves its mode from the environment when building the client.
+    $previousMode = [Environment]::GetEnvironmentVariable("POWERBI_REFRESH_AUTH_MODE", "Process")
+    try {
+        [Environment]::SetEnvironmentVariable("POWERBI_REFRESH_AUTH_MODE", $Mode, "Process")
+        New-PowerBiAuthContext
+    } finally {
+        [Environment]::SetEnvironmentVariable("POWERBI_REFRESH_AUTH_MODE", $previousMode, "Process")
+    }
+}
+
 function Get-Token {
-    param([switch]$Interactive)
+    param([switch]$Interactive, [switch]$DeviceCode)
 
     if (-not $global:msalAvailable) { throw "MSAL.PS not installed" }
-    if ($global:cachedToken -and $global:cachedTokenAt -and ((Get-Date) - $global:cachedTokenAt) -lt $tokenRenewalAge) {
-        return $global:cachedToken
+    if ($DeviceCode) {
+        $mode = "delegated"
+    } else {
+        if (-not $global:authMode) { $global:authMode = Get-PowerBiAuthMode }
+        $mode = $global:authMode
     }
-    $global:cachedToken = $null
-
-    if (-not $global:authContext) {
-        $global:authContext = New-PowerBiAuthContext
-        $global:authMode = $global:authContext.Mode
+    $changingMode = $mode -ne $global:authMode
+    if (-not $changingMode) {
+        if ($global:cachedToken -and $global:cachedTokenAt -and ((Get-Date) - $global:cachedTokenAt) -lt $tokenRenewalAge) {
+            return $global:cachedToken
+        }
+        $global:cachedToken = $null
+    }
+    $authContext = $global:authContext
+    if ($changingMode -or -not $authContext) {
+        $authContext = New-PanelAuthContext -Mode $mode
+        if (-not $changingMode) { $global:authContext = $authContext }
     }
 
     try {
-        $global:cachedToken = Get-PowerBiAccessToken -Context $global:authContext
+        $token = Get-PowerBiAccessToken -Context $authContext
     } catch {
-        # Only device-code sign-in can ask a person; a certificate error is final.
-        if ($global:authContext.Mode -ne "delegated" -or -not $Interactive) {
-            if ($global:authContext.Mode -eq "delegated") { throw "Not authenticated" }
-            throw
-        }
+        if ($mode -ne "delegated") { throw }
+        if (-not $Interactive) { throw "Not authenticated" }
         Write-Host ""
-        Write-Host "Device-code sign-in for Refresh (this PC does not use a certificate)." -ForegroundColor Yellow
+        Write-Host "Device-code sign-in for the Control Panel." -ForegroundColor Yellow
         Write-Host "Use the device URL and code shown below. Rebind itself never requires this step." -ForegroundColor Yellow
         if ($AppWindow) { Show-ServerConsole }
-        $result = Get-MsalToken -PublicClientApplication $global:authContext.Client -Scopes $global:authContext.Scopes -DeviceCode -Timeout (New-TimeSpan -Minutes 10) -ErrorAction Stop
-        $global:cachedToken = [string]$result.AccessToken
+        $result = Get-MsalToken -PublicClientApplication $authContext.Client -Scopes $authContext.Scopes -DeviceCode -Timeout (New-TimeSpan -Minutes 10) -ErrorAction Stop
+        $token = [string]$result.AccessToken
+    }
+
+    if ([string]::IsNullOrWhiteSpace($token)) { throw "Not authenticated" }
+    if ($changingMode) {
+        # A successful switch invalidates lookups and plans prepared under the earlier identity.
+        $global:catalogWorkspaceCache = $null
+        $global:deployPlan = $null
+        $global:deployLookupCache.Clear()
+        $script:promotionFabricAccess = $null
+        $script:promotionPlan = $null
+    }
+    if ($Interactive) {
         Write-Host "Authenticated. Refresh is ready." -ForegroundColor Green
     }
 
-    if ([string]::IsNullOrWhiteSpace($global:cachedToken)) { $global:cachedToken = $null; throw "Not authenticated" }
+    $global:authContext = $authContext
+    $global:authMode = $mode
+    $global:cachedToken = $token
     $global:cachedTokenAt = Get-Date
-    return $global:cachedToken
+    return $token
 }
 
 function Serve-StaticFile($response, $filePath, $contentType) {
@@ -464,6 +496,7 @@ function New-RefreshRunnerStartInfo {
     if (-not [string]::IsNullOrWhiteSpace($Token)) {
         $psi.EnvironmentVariables["POWERBI_REFRESH_INITIAL_TOKEN"] = $Token
         $psi.EnvironmentVariables["POWERBI_REFRESH_INITIAL_TOKEN_MODE"] = [string]$AuthMode
+        if ($AuthMode) { $psi.EnvironmentVariables["POWERBI_REFRESH_AUTH_MODE"] = $AuthMode }
     }
     return $psi
 }
@@ -1143,8 +1176,14 @@ while ($listener.IsListening) {
             }
             "^/api/auth/login$" {
                 if ($method -ne "POST") { $response.StatusCode = 405; continue }
+                $requestedMode = $request.QueryString["mode"]
+                if ($requestedMode -and $requestedMode -ne "delegated") {
+                    $response.StatusCode = 400
+                    Send-Json $response @{ ok = $false; error = "The only supported sign-in override is delegated." }
+                    continue
+                }
                 try {
-                    Get-Token -Interactive | Out-Null
+                    Get-Token -Interactive -DeviceCode:($requestedMode -eq "delegated") | Out-Null
                     Send-Json $response @{ ok = $true; authenticated = $true }
                 } catch {
                     $response.StatusCode = 401

@@ -454,4 +454,79 @@ Assert ($serverSource -match '"\^/manual\$"' -and $serverSource -match 'docs\\ma
 Assert (Test-Path (Join-Path $PSScriptRoot "docs\manual\PowerBI-Control-Panel-Manual-RU.html")) "The manual the help links to exists"
 Assert ($serverSource -notmatch 'Write-Host "  by ') "The console banner carries no author line"
 
+# A rejected certificate must still allow explicit device sign-in from the panel.
+foreach ($functionName in @("Get-Token", "New-PanelAuthContext")) {
+    $functionAst = $serverAst.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
+    }, $true)
+    Invoke-Expression $functionAst.Extent.Text
+}
+function Get-PowerBiAuthMode { "service-principal" }
+function New-PowerBiAuthContext {
+    $Mode = $env:POWERBI_REFRESH_AUTH_MODE
+    if ($Mode -eq "service-principal" -and $script:certificateMissing) { throw "Certificate key is missing" }
+    [pscustomobject]@{ Mode = $Mode; Client = "test client"; Scopes = "test scope" }
+}
+function Get-PowerBiAccessToken {
+    param($Context)
+    if ($Context.Mode -eq "service-principal") { throw "Certificate rejected by Entra" }
+    if (-not $script:deviceSignedIn) { throw "No saved device sign-in" }
+    "renewed-device-token"
+}
+function Get-MsalToken {
+    param($PublicClientApplication, $Scopes, [switch]$DeviceCode, $Timeout, $ErrorAction)
+    Assert ($DeviceCode -and $PublicClientApplication -eq "test client") "Device sign-in uses the delegated client"
+    if ($script:deviceCancelled) { throw "Device sign-in cancelled" }
+    $script:deviceSignedIn = $true
+    [pscustomobject]@{ AccessToken = "test-device-token" }
+}
+$authSwitch = $serverAst.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.SwitchStatementAst] -and $node.Clauses.Item1.Value -contains '^/api/auth/login$'
+}, $true)
+$authRoutes = @{}
+foreach ($clause in $authSwitch.Clauses | Where-Object { $_.Item1.Value -like '^/api/auth/*' }) {
+    $block = $clause.Item2.Extent.Text
+    $authRoutes[$clause.Item1.Value] = [scriptblock]::Create($block.Substring(1, $block.Length - 2))
+}
+function Send-Json($response, $data) { $response.Body = $data }
+function Invoke-TestAuthRoute($path, $method, $mode) {
+    $request = @{ QueryString = @{ mode = $mode } }
+    $response = @{ StatusCode = 200; Body = $null }
+    do { & $authRoutes[('^' + $path + '$')] } while ($false)
+    return $response
+}
+$global:msalAvailable = $true
+$global:authContext = $null
+$global:authMode = ""
+$global:cachedToken = $null
+$global:cachedTokenAt = $null
+$global:deployLookupCache = @{}
+$tokenRenewalAge = [TimeSpan]::FromMinutes(40)
+$configuredMode = [string]$env:POWERBI_REFRESH_AUTH_MODE
+$script:certificateMissing = $true
+$status = Invoke-TestAuthRoute '/api/auth/status' 'GET'
+Assert ($status.Body.error -eq "Certificate key is missing" -and $status.Body.authMode -eq "service-principal" -and -not $status.Body.authenticated) "Status identifies certificate mode even when its context cannot be created"
+Assert ([string]$env:POWERBI_REFRESH_AUTH_MODE -eq $configuredMode) "Context creation restores the process setting after a failure"
+$script:certificateMissing = $false
+$retry = Invoke-TestAuthRoute '/api/auth/login' 'POST'
+Assert ($retry.StatusCode -eq 401 -and $retry.Body.error -eq "Certificate rejected by Entra") "The configured certificate can still be retried"
+$invalidMode = Invoke-TestAuthRoute '/api/auth/login' 'POST' 'unknown'
+Assert ($invalidMode.StatusCode -eq 400) "The login route rejects unknown overrides"
+$script:deviceCancelled = $true
+$cancelled = Invoke-TestAuthRoute '/api/auth/login' 'POST' 'delegated'
+Assert ($cancelled.StatusCode -eq 401 -and $cancelled.Body.error -eq "Device sign-in cancelled" -and $global:authMode -eq "service-principal") "A cancelled device sign-in leaves the certificate retry available"
+$script:deviceCancelled = $false
+$login = Invoke-TestAuthRoute '/api/auth/login' 'POST' 'delegated'
+Assert ($login.StatusCode -eq 200 -and $login.Body.authenticated) "Explicit device sign-in succeeds after certificate rejection"
+$status = Invoke-TestAuthRoute '/api/auth/status' 'GET'
+Assert ($status.Body.authenticated -and $status.Body.authMode -eq "delegated" -and $global:authContext.Mode -eq "delegated") "The panel records the delegated session"
+Assert ([string]$env:POWERBI_REFRESH_AUTH_MODE -eq $configuredMode) "The device sign-in choice only affects the panel session"
+Assert ((Get-Token) -eq "test-device-token") "Later requests use the delegated token"
+$global:cachedTokenAt = (Get-Date).AddMinutes(-41)
+Assert ((Get-Token) -eq "renewed-device-token") "Renewal keeps the delegated identity"
+$psi = New-RefreshRunnerStartInfo -RefreshRequest $request -RunnerPath $runnerPath -StatusFile $statusPath -ErrorLogPath $errorPath -Token $global:cachedToken -AuthMode $global:authMode
+Assert ($psi.EnvironmentVariables["POWERBI_REFRESH_AUTH_MODE"] -eq "delegated") "The worker uses delegated mode for renewal and email even if the PC uses a certificate"
+
 Write-Host "Refresh contract tests OK"

@@ -226,8 +226,9 @@
     color: var(--warn); font-size: 13px;
   }
   .auth-banner .icon { width: 18px; height: 18px; }
+  .auth-actions { display: flex; flex-direction: column; gap: 8px; margin-left: auto; flex: none; }
   .auth-banner button {
-    margin-left: auto; flex: none; height: 32px; padding: 0 14px; border-radius: var(--r-ctl);
+    height: 32px; padding: 0 14px; border-radius: var(--r-ctl);
     border: 1px solid var(--warn); background: var(--surface); color: var(--warn); font-weight: 600; font-size: 13px;
   }
   .auth-banner button:hover { background: #fff; box-shadow: 0 0 0 3px rgba(143,86,0,0.12); }
@@ -811,7 +812,10 @@
   <div class="auth-banner" id="authBanner" role="status">
     <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
     <span id="authMessage">Refresh, Partition Refresh and Deploy need sign-in (device code or this PC's certificate). Rebind does not.</span>
-    <button id="btnAuth" onclick="authenticateRefresh()">Authenticate for Refresh</button>
+    <div class="auth-actions">
+      <button id="btnAuth" onclick="authenticateRefresh()">Authenticate for Refresh</button>
+      <button id="btnAuthDevice" onclick="authenticateRefresh(true)" hidden>Sign in with device code</button>
+    </div>
   </div>
 
   <div class="workspace">
@@ -1330,6 +1334,7 @@
       <li><strong>Сертификат (service principal)</strong> - для компьютеров, где обновления идут без участия человека. Настраивается отдельно: сертификат с закрытым ключом в хранилище пользователя и переменные <code>POWERBI_REFRESH_TENANT_ID</code>, <code>POWERBI_REFRESH_CLIENT_ID</code>, <code>POWERBI_REFRESH_CERT_THUMBPRINT</code>. Если он уже работает на компьютере, <code>setup.bat</code> предлагает использовать его; сам setup сертификаты не создает. Вход не нужен</li>
     </ul>
     <p>Если заданы переменные сертификата, используется сертификат, иначе device code; <code>POWERBI_REFRESH_AUTH_MODE</code> задает способ явно. <code>setup.bat -CheckOnly</code> проверяет готовность, ничего не меняя.</p>
+    <p>Если вход по сертификату не удался, нажмите «Sign in with device code» для входа под своей учетной записью до перезапуска панели.</p>
     <p>Режим <strong>Manual rebind не требует входа или MSAL.PS</strong> - он работает только с локальными файлами. Partition и Deploy используют тот же вход, что и Refresh.</p>
 
     <h4>Где что лежит</h4>
@@ -1497,16 +1502,21 @@ async function init() {
 }
 
 let lastAuthMode = '';
+let authInProgress = false;
 
 async function checkAuth() {
+  if (authInProgress) return;
   const badge = document.getElementById('authBadge');
   const banner = document.getElementById('authBanner');
   const message = document.getElementById('authMessage');
   const authButton = document.getElementById('btnAuth');
+  const deviceButton = document.getElementById('btnAuthDevice');
   try {
     const resp = await fetch(API + '/api/auth/status');
     const data = await resp.json();
+    if (authInProgress) return;
     lastAuthMode = data.authMode || '';
+    deviceButton.hidden = data.authenticated || data.msalAvailable === false || lastAuthMode !== 'service-principal';
     if (data.authenticated) {
       badge.textContent = data.authMode === 'service-principal' ? 'Signed in (certificate)' : 'Signed in (device code)';
       badge.className = 'status-badge done';
@@ -1541,25 +1551,36 @@ async function checkAuth() {
   }
 }
 
-async function authenticateRefresh() {
-  const button = document.getElementById('btnAuth');
+async function authenticateRefresh(useDeviceCode = false) {
+  if (authInProgress) return;
+  authInProgress = true;
+  const authButton = document.getElementById('btnAuth');
+  const deviceButton = document.getElementById('btnAuthDevice');
+  const button = useDeviceCode ? deviceButton : authButton;
   const message = document.getElementById('authMessage');
-  button.disabled = true;
+  const originalLabel = button.textContent;
+  authButton.disabled = true;
+  deviceButton.disabled = true;
   button.textContent = 'Waiting for sign-in...';
-  message.innerHTML = lastAuthMode === 'service-principal'
-    ? 'Signing in with this PC&#39;s certificate. Rebind does not need sign-in.'
-    : 'Device-code sign-in: open <strong>https://login.microsoft.com/device</strong> and enter the code shown in the <strong>server console</strong>. Rebind does not need sign-in.';
+  message.innerHTML = useDeviceCode || lastAuthMode !== 'service-principal'
+    ? 'Device-code sign-in: open <strong>https://login.microsoft.com/device</strong> and enter the code shown in the <strong>server console</strong>. Rebind does not need sign-in.'
+    : 'Signing in with this PC&#39;s certificate. Rebind does not need sign-in.';
   try {
-    const resp = await fetch(API + '/api/auth/login', { method: 'POST' });
+    const url = API + '/api/auth/login' + (useDeviceCode ? '?mode=delegated' : '');
+    const resp = await fetch(url, { method: 'POST' });
     const data = await resp.json();
     if (!resp.ok || !data.ok) throw new Error(data.error || 'Authentication failed');
-    await checkAuth();
-    pollPartitionRefreshStatus();
   } catch (e) {
     message.textContent = 'Authentication failed: ' + e.message;
-    button.disabled = false;
-    button.textContent = 'Try authentication again';
+    return;
+  } finally {
+    authInProgress = false;
+    authButton.disabled = false;
+    deviceButton.disabled = false;
+    button.textContent = originalLabel;
   }
+  await checkAuth();
+  pollPartitionRefreshStatus();
 }
 
 // ============================================================
