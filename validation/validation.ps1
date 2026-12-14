@@ -1468,8 +1468,14 @@ function New-ValidationEmailContent {
     }
     $successStatuses = @("Success", "Succeeded", "Completed")
     $refreshFailed = $null -eq $RefreshSummary
+    # Unverified: no failure was reported, but the outcome of at least one item could
+    # not be confirmed (status Unknown); anything skipped follows from that.
+    $refreshUnverified = $false
     if ($null -ne $RefreshSummary) {
         $refreshFailed = @($refreshItems | Where-Object { $successStatuses -notcontains [string]$_.Status }).Count -gt 0
+        $unknownCount = @($refreshItems | Where-Object { [string]$_.Status -eq "Unknown" }).Count
+        $confirmedFailures = @($refreshItems | Where-Object { @($successStatuses + @("Unknown", "Skipped")) -notcontains [string]$_.Status }).Count
+        $refreshUnverified = $refreshFailed -and $unknownCount -gt 0 -and $confirmedFailures -eq 0
     }
 
     $sectionInputs = if ($null -ne $Sections) {
@@ -1492,8 +1498,8 @@ function New-ValidationEmailContent {
         if ($null -ne $section.Counts) { $pass += [int]$section.Counts.pass; $total += [int]$section.Counts.total }
     }
     $icon = $iconOk
-    if ($overall -eq "FAIL" -or $refreshFailed -or $FatalError) { $icon = $iconFail } elseif ($overall -eq "WARN") { $icon = $iconWarn }
-    $refreshText = if ($refreshFailed) { "refresh failed" } else { "refresh OK" }
+    if ($overall -eq "FAIL" -or ($refreshFailed -and -not $refreshUnverified) -or $FatalError) { $icon = $iconFail } elseif ($overall -eq "WARN" -or $refreshUnverified) { $icon = $iconWarn }
+    $refreshText = if ($refreshUnverified) { "refresh not verified" } elseif ($refreshFailed) { "refresh failed" } else { "refresh OK" }
     $name = if (-not [string]::IsNullOrWhiteSpace($Title)) { $Title } elseif ($null -ne $Config) { [string]$Config.reportName } else { "Refresh" }
     $subject = if ($FatalError) {
         "$icon ${name}: run did not complete"
@@ -1508,6 +1514,8 @@ function New-ValidationEmailContent {
         "$iconFail Run did not complete"
     } elseif (@($refreshItems).Count -eq 0) {
         "$iconFail Refresh did not complete"
+    } elseif ($refreshUnverified) {
+        "$iconWarn Refresh result could not be verified"
     } elseif ($refreshFailed) {
         "$iconWarn Refresh completed with errors"
     } else {
@@ -1519,7 +1527,9 @@ function New-ValidationEmailContent {
     $refreshRows = @()
     foreach ($item in $refreshItems) {
         $status = [string]$item.Status
-        $statusColor = if ($successStatuses -contains $status) { "#15803d" } elseif ($status -eq "Skipped") { "#a16207" } else { "#b91c1c" }
+        $statusColor = if ($successStatuses -contains $status) { "#15803d" } elseif ($status -in @("Skipped", "Unknown")) { "#a16207" } else { "#b91c1c" }
+        # Unknown is the runner's own word for an outcome it could not confirm.
+        if ($status -eq "Unknown") { $status = "Status unverified" }
         $errorText = if ([string]::IsNullOrWhiteSpace([string]$item.Error)) { "-" } else { ConvertTo-ValidationHtml $item.Error }
         $refreshRows += "<tr>" +
             "<td>$(ConvertTo-ValidationHtml $item.Type)</td>" +

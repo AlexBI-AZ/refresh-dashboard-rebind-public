@@ -21,11 +21,13 @@ $RefreshStatusFinalFields = @(
 $RefreshLogEntryFields = @("time", "text")
 # Fields of one semanticModelDetails entry that the UI renders.
 $RefreshModelDetailUiFields = @("id", "name", "workspaceId", "workspaceName", "status", "error")
-# Final values the UI understands. "result" is Succeeded or Failed; the dots turn
-# green on Success/Succeeded/Completed and red on Failure/Failed/Cancelled/Disabled.
-$RefreshStatusResults = @("Succeeded", "Failed")
-$RefreshStatusDataflowFinal = @("Success", "Failed")
-$RefreshStatusModelFinal = @("Completed", "Failed", "Skipped")
+# Final values the UI understands. "result" is Succeeded, Failed or Unverified (no
+# failure was reported, but a result could not be confirmed); the dots turn green on
+# Success/Succeeded/Completed, red on Failure/Failed/Cancelled/Disabled and amber on
+# Unverified/Unknown.
+$RefreshStatusResults = @("Succeeded", "Failed", "Unverified")
+$RefreshStatusDataflowFinal = @("Success", "Failed", "Unverified")
+$RefreshStatusModelFinal = @("Completed", "Failed", "Skipped", "Unverified")
 
 # refresh-runs\<id>\worker.json: the run record, written only by server.ps1 when it starts
 # the runner. pid and startTime are the names Test-RefreshWorkerAlive reads.

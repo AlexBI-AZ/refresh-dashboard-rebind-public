@@ -4,6 +4,15 @@
 
 $ErrorActionPreference = "Stop"
 
+# A refused call the way Windows PowerShell reports it: the status in Response, the
+# service's body in ErrorDetails, the service request ID in a response header.
+class FakeHttpException : System.Exception {
+    [object]$Response
+    FakeHttpException([string]$Message, [int]$Code, [string]$RequestId) : base($Message) {
+        $this.Response = [pscustomobject]@{ StatusCode = $Code; Headers = @{ RequestId = $RequestId } }
+    }
+}
+
 function Assert {
     param([bool]$Condition, [string]$Message)
     if (-not $Condition) { throw $Message }
@@ -50,7 +59,20 @@ function Reset-FakeService {
         [int]$RefusePosts = 0,
         # The refusal is not caused by another refresh (no other refresh ends then).
         [bool]$RefuseWithoutOther = $false,
-        [string]$Webhook = "https://example.invalid/hook"
+        [string]$Webhook = "https://example.invalid/hook",
+        # When a dataflow transaction starts, in seconds after the local time of the
+        # submit (December 14: 6.36 and 6.75 seconds before it).
+        [double]$DataflowStartOffset = 1,
+        # The service clock against the local one, in seconds, as the Date header shows it.
+        [double]$ServiceClockOffset = 0,
+        [bool]$DateHeader = $true,
+        # Another refresh of each dataflow was already running before this run submitted.
+        [bool]$DataflowBusyBefore = $false,
+        # Model status reads by request ID answer 403; with AllForbidden the history too.
+        [bool]$ExactForbidden = $false,
+        [bool]$AllForbidden = $false,
+        # The model history lists another caller's refresh started next to this run's.
+        [bool]$ModelCompeting = $false
     )
     $script:Fake = @{
         Calls = New-Object System.Collections.Generic.List[string]
@@ -60,6 +82,7 @@ function Reset-FakeService {
         ModelScript = $ModelScript
         ModelPolls = @{}
         ModelTriggers = @{}
+        ModelRequestIds = @{}
         ModelLocation = $ModelLocation
         ModelBusy = $ModelBusy
         BusySteps = New-Object System.Collections.Generic.Queue[bool] (, [bool[]]$BusySteps)
@@ -67,12 +90,27 @@ function Reset-FakeService {
         RefuseWithoutOther = $RefuseWithoutOther
         LastOtherEnd = $null
         Webhook = $Webhook
+        DataflowStartOffset = $DataflowStartOffset
+        ServiceClockOffset = $ServiceClockOffset
+        DateHeader = $DateHeader
+        DataflowBusyBefore = $DataflowBusyBefore
+        ExactForbidden = $ExactForbidden
+        AllForbidden = $AllForbidden
+        ModelCompeting = $ModelCompeting
     }
     $global:RunnerTestSent.Clear()
     # The validation queries: row counts per table, "before" until the model refresh is
     # triggered and "after" from then on. Fail makes every query throw.
     $script:FakeValidation = @{ Phase = "before"; Fail = $false; Queries = New-Object System.Collections.Generic.List[string]
         Before = @{ "Sales" = 100; "Dim" = 10; "Gone" = 5 }; After = @{ "Sales" = 104; "Dim" = 10; "New" = 3 } }
+}
+
+function Get-FakeForbidden {
+    # The 403 Power BI returns for an expired token, as Invoke-RestMethod raises it.
+    $exception = [FakeHttpException]::new("The remote server returned an error: (403) Forbidden.", 403, "fake-request-id-403")
+    $record = New-Object System.Management.Automation.ErrorRecord($exception, "FakeForbidden", "PermissionDenied", $null)
+    $record.ErrorDetails = New-Object System.Management.Automation.ErrorDetails '{"error":{"code":"TokenExpired","message":"Access token has expired, resubmit with a new access token"}}'
+    return $record
 }
 
 function Get-FakeStep {
@@ -118,25 +156,34 @@ function Invoke-PowerBiRequest {
     if ($Method -eq "GET" -and $path -match '^/groups/([^/]+)/dataflows/([^/]+)$') {
         return [pscustomobject]@{ name = $names[$Matches[2]] }
     }
-    if ($Method -eq "POST" -and $path -match '^/groups/([^/]+)/dataflows/([^/]+)/refreshes$') {
-        $script:Fake.DataflowTriggers[$Matches[2]] = (Get-Date).ToUniversalTime().AddSeconds(1).ToString("o")
-        $script:Fake.DataflowPolls[$Matches[2]] = 0
-        return $null
-    }
     if ($Method -eq "GET" -and $path -match '^/groups/([^/]+)/dataflows/([^/]+)/transactions$') {
         $id = $Matches[2]
+        # A refresh someone else started a minute before this run, still running.
+        $busy = [pscustomobject]@{ id = "busy-$id"; startTime = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString("o"); endTime = $null; status = "InProgress" }
+        # Before this run submits: only the previous run's transaction, not counted as a poll.
+        if (-not $script:Fake.DataflowTriggers.ContainsKey($id)) {
+            $before = @([pscustomobject]@{ id = "old-$id"; startTime = $yesterday.ToString("o"); endTime = $yesterday.AddMinutes(5).ToString("o"); status = "Success" })
+            if ($script:Fake.DataflowBusyBefore) { $before += $busy }
+            return [pscustomobject]@{ value = $before }
+        }
         $poll = [int]$script:Fake.DataflowPolls[$id]
         $script:Fake.DataflowPolls[$id] = $poll + 1
         $steps = if ($script:Fake.DataflowScripts.ContainsKey($id)) { $script:Fake.DataflowScripts[$id] } else { @("Success") }
         $step = Get-FakeStep $steps $poll
         if ($step -eq "error") { throw "Response status code does not indicate success: 500 (Internal Server Error)." }
         if ($step -eq "notfound") { throw "Response status code does not indicate success: 404 (Not Found)." }
-        $old = [pscustomobject]@{ startTime = $yesterday.ToString("o"); endTime = $yesterday.AddMinutes(5).ToString("o"); status = "Success" }
-        if ($step -eq "none") { return [pscustomobject]@{ value = @($old) } }
+        $old = [pscustomobject]@{ id = "old-$id"; startTime = $yesterday.ToString("o"); endTime = $yesterday.AddMinutes(5).ToString("o"); status = "Success" }
+        $extra = @()
+        if ($script:Fake.DataflowBusyBefore) { $extra += $busy }
+        if ($step -eq "none") { return [pscustomobject]@{ value = @($old) + $extra } }
+        # A new transaction this run did not start: started two hours ago (outside the
+        # window), or seconds after this run's (another caller, inside the window).
+        if ($step -eq "unrelated") { $extra += [pscustomobject]@{ id = "unrelated-$id"; startTime = (Get-Date).ToUniversalTime().AddHours(-2).ToString("o"); endTime = (Get-Date).ToUniversalTime().AddHours(-1).ToString("o"); status = "Success" }; $step = "running" }
+        if ($step -eq "competing") { $extra += [pscustomobject]@{ id = "other-$id"; startTime = ([datetime]$script:Fake.DataflowTriggers[$id]).ToUniversalTime().AddSeconds(3).ToString("o"); endTime = $null; status = "InProgress" }; $step = "Success" }
         $status = if ($step -eq "running") { "InProgress" } else { $step }
         $end = if ($step -eq "running") { $null } else { (Get-Date).ToUniversalTime().ToString("o") }
-        $current = [pscustomobject]@{ startTime = $script:Fake.DataflowTriggers[$id]; endTime = $end; status = $status; error = if ($step -eq "Failed") { "Mashup error in query X" } else { $null } }
-        return [pscustomobject]@{ value = @($old, $current) }
+        $current = [pscustomobject]@{ id = "tx-$id"; startTime = $script:Fake.DataflowTriggers[$id]; endTime = $end; status = $status; error = if ($step -eq "Failed") { "Mashup error in query X" } else { $null } }
+        return [pscustomobject]@{ value = @($old, $current) + $extra }
     }
     if ($Method -eq "GET" -and $path -match '^/groups/([^/]+)/datasets/([^/]+)/refreshes\?\$top=1$') {
         $busy = if ($script:Fake.BusySteps.Count -gt 0) { $script:Fake.BusySteps.Dequeue() } else { $script:Fake.ModelBusy }
@@ -147,6 +194,10 @@ function Invoke-PowerBiRequest {
     }
     if ($Method -eq "GET" -and $path -match '^/groups/([^/]+)/datasets/([^/]+)/refreshes(\?\$top=10|/req-.+)$') {
         $id = $Matches[2]
+        $oldRow = [pscustomobject]@{ requestId = "old-$id"; startTime = $yesterday.ToString("yyyy-MM-ddTHH:mm:ss.ff"); endTime = $yesterday.ToString("yyyy-MM-ddTHH:mm:ss.ff"); status = "Completed" }
+        # Before this run submits: only an older refresh, not counted as a poll.
+        if (-not $script:Fake.ModelTriggers.ContainsKey($id)) { return [pscustomobject]@{ value = @($oldRow) } }
+        if ($script:Fake.AllForbidden -or ($script:Fake.ExactForbidden -and $Uri -notlike '*$top=10')) { throw (Get-FakeForbidden) }
         $poll = [int]$script:Fake.ModelPolls[$id]
         $script:Fake.ModelPolls[$id] = $poll + 1
         $step = Get-FakeStep $script:Fake.ModelScript $poll
@@ -154,10 +205,13 @@ function Invoke-PowerBiRequest {
         # Refresh history carries UTC times without a zone designator.
         $start = ([datetime]$script:Fake.ModelTriggers[$id]).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ff")
         $end = if ($step -eq "Unknown") { $null } else { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ff") }
-        $row = [pscustomobject]@{ startTime = $start; endTime = $end; status = $step; serviceExceptionJson = if ($step -eq "Failed") { '{"errorCode":"ModelRefreshFailed"}' } else { $null } }
+        $row = [pscustomobject]@{ requestId = $script:Fake.ModelRequestIds[$id]; startTime = $start; endTime = $end; status = $step; serviceExceptionJson = if ($step -eq "Failed") { '{"errorCode":"ModelRefreshFailed"}' } else { $null } }
         if ($Uri -like '*$top=10') {
-            $old = [pscustomobject]@{ startTime = $yesterday.ToString("yyyy-MM-ddTHH:mm:ss.ff"); endTime = $yesterday.ToString("yyyy-MM-ddTHH:mm:ss.ff"); status = "Completed" }
-            return [pscustomobject]@{ value = @($row, $old) }
+            $rows = @($row, $oldRow)
+            if ($script:Fake.ModelCompeting) {
+                $rows = @([pscustomobject]@{ requestId = "other-$id"; startTime = ([datetime]$script:Fake.ModelTriggers[$id]).ToUniversalTime().AddSeconds(2).ToString("yyyy-MM-ddTHH:mm:ss.ff"); endTime = $null; status = "Unknown" }) + $rows
+            }
+            return [pscustomobject]@{ value = $rows }
         }
         return $row
     }
@@ -168,6 +222,14 @@ function Invoke-PowerBiWebRequest {
     param([string]$Method, [string]$Uri, [string]$Body)
 
     $script:Fake.Calls.Add("$Method $Uri")
+    # The service's own time, as every response carries it (unless a test drops it).
+    $serviceDate = (Get-Date).ToUniversalTime().AddSeconds($script:Fake.ServiceClockOffset).ToString("r")
+    $dateHeaders = if ($script:Fake.DateHeader) { @{ Date = $serviceDate } } else { @{} }
+    if ($Method -eq "POST" -and $Uri -match '/groups/([^/]+)/dataflows/([^/]+)/refreshes$') {
+        $script:Fake.DataflowTriggers[$Matches[2]] = (Get-Date).ToUniversalTime().AddSeconds($script:Fake.DataflowStartOffset).ToString("o")
+        $script:Fake.DataflowPolls[$Matches[2]] = 0
+        return [pscustomobject]@{ Headers = $dateHeaders }
+    }
     if ($Method -eq "POST" -and $Uri -match '/groups/([^/]+)/datasets/([^/]+)/refreshes$') {
         if ($script:Fake.RefusePosts -gt 0) {
             # Refused like the service refuses it: the status line in the exception,
@@ -181,8 +243,10 @@ function Invoke-PowerBiWebRequest {
         $script:Fake.ModelTriggers[$Matches[2]] = (Get-Date).ToUniversalTime().AddSeconds(1).ToString("o")
         $script:Fake.ModelPolls[$Matches[2]] = 0
         $script:FakeValidation.Phase = "after"
-        $headers = @{}
-        if ($script:Fake.ModelLocation) { $headers["Location"] = "$Uri/req-$([Guid]::NewGuid().ToString('N'))" }
+        $requestId = "req-$([Guid]::NewGuid().ToString('N'))"
+        $script:Fake.ModelRequestIds[$Matches[2]] = $requestId
+        $headers = $dateHeaders.Clone()
+        if ($script:Fake.ModelLocation) { $headers["Location"] = "$Uri/$requestId" }
         return [pscustomobject]@{ Headers = $headers }
     }
     throw "Fake service: unexpected web call $Method $Uri"
@@ -631,6 +695,107 @@ try {
     Assert ($model.status -eq "Failed" -and (Get-PostCount "/datasets/") -eq 1) "An unexplained refusal fails at once"
     Assert ($model.error -like "*(400) Bad Request. InvalidRequest: Another refresh request is already executing") "The error keeps the service's reason: $($model.error)"
     Assert ($global:RunnerTestSent[0].HtmlBody -match "InvalidRequest") "The email shows the reason"
+    $checks++
+
+    # --- December 14: this run's entry, found by identifier --------------------------------------
+
+    # 26. The local clock ran about eight seconds ahead: both transactions started 6.36
+    #     and 6.75 seconds before the local trigger time. The start-time rule rejected
+    #     them and the run never left Running; the new identifier is accepted.
+    foreach ($offset in @(-6.36, -6.75)) {
+        Reset-FakeService -DataflowStartOffset $offset -ServiceClockOffset -8
+        $run = Invoke-Scenario $byName
+        Assert (-not $run.Result.Failed) "A transaction that started $offset s before the local trigger is this run's"
+        Assert (@($run.Result.Summary.Dataflows | Where-Object { $_.status -ne "Succeeded" }).Count -eq 0 -and @($run.Result.Summary.SemanticModels)[0].status -eq "Succeeded") "Both dataflows succeed and the model starts ($offset s)"
+        Assert ($run.Log -match "identified as the one new history entry since submitting \(ID tx-") "The match is logged with the transaction ID"
+        Assert ((Get-PostCount "/datasets/") -eq 1) "The model is submitted once"
+    }
+    $checks++
+
+    # 27. Without a Date header the window opens two minutes before the local trigger.
+    Reset-FakeService -DataflowStartOffset -6.75 -DateHeader $false
+    $run = Invoke-Scenario $byName
+    Assert (-not $run.Result.Failed) "Without the service time, a few seconds of skew still match"
+    $checks++
+
+    # 28. The transaction becomes visible only after three reads.
+    Reset-FakeService -DataflowScripts @{ $script:Ids.df1 = @("none", "none", "none", "running", "Success") }
+    $run = Invoke-Scenario $byName
+    Assert (-not $run.Result.Failed) "A late transaction is still this run's"
+    Assert ($run.Log -match "refresh history readable, but this run's entry is not listed yet \(1 read") "Waiting for it is logged"
+    $checks++
+
+    # 29. A refresh already running before this run, and a new entry from two hours
+    #     ago, are never taken as this run's.
+    Reset-FakeService -DataflowBusyBefore $true -DataflowScripts @{ $script:Ids.df1 = @("unrelated", "Success") }
+    $run = Invoke-Scenario $byName
+    Assert (-not $run.Result.Failed) "This run's transaction is found next to unrelated ones"
+    Assert ($run.Log -match "already in progress before this run's request") "The refresh already running is logged"
+    Assert ($run.Log -notmatch "ID (busy|unrelated)-") "Neither unrelated transaction is matched"
+    $checks++
+
+    # 30. Another caller's refresh starts in the same window: this run's cannot be told
+    #     apart, so the dataflow is Unknown, the model is skipped, and the run is unverified.
+    Reset-FakeService -DataflowScripts @{ $script:Ids.df1 = @("running", "competing") }
+    $run = Invoke-Scenario $byName
+    $df1 = @($run.Result.Summary.Dataflows | Where-Object { $_.name -eq "DF One" })[0]
+    Assert ($df1.status -eq "Unknown" -and $df1.error -like "*could not be told apart*") "Two new transactions in the window make the dataflow Unknown"
+    Assert (@($run.Result.Summary.SemanticModels)[0].status -eq "Skipped" -and (Get-PostCount "/datasets/") -eq 0) "The model is skipped without a request"
+    Assert ($run.Result.Summary.Result -eq "Unverified" -and $run.Status.result -eq "Unverified" -and $run.Status.dataflowStatus -eq "Unverified") "The run is unverified, not failed"
+    $checks++
+
+    # 31. The transaction never appears: Unknown after the visibility wait, with the reason.
+    $savedWait = $script:RefreshMatchWaitMinutes
+    $script:RefreshMatchWaitMinutes = 0.005
+    try {
+        Reset-FakeService -DataflowScripts @{ $script:Ids.df1 = @("none") }
+        $run = Invoke-Scenario $byName
+    } finally {
+        $script:RefreshMatchWaitMinutes = $savedWait
+    }
+    $df1 = @($run.Result.Summary.Dataflows | Where-Object { $_.name -eq "DF One" })[0]
+    Assert ($df1.status -eq "Unknown" -and $df1.error -like "*did not appear in the refresh history*") "A transaction that never appears is Unknown"
+    Assert ($run.Log -match "UNKNOWN - no matching history entry within") "The reason is logged"
+    Assert (@($run.Result.Summary.SemanticModels)[0].status -eq "Skipped" -and $run.Result.Summary.Result -eq "Unverified") "The model is skipped and the run is unverified"
+    Assert ($global:RunnerTestSent[0].Subject -match "refresh not verified") "The email says the refresh was not verified"
+    $checks++
+
+    # 32. A model refresh accepted without a Location header next to another caller's
+    #     refresh: Unknown, not someone else's result.
+    Reset-FakeService -ModelLocation $false -ModelCompeting $true -ModelScript @("Unknown", "Completed")
+    $run = Invoke-Scenario $byName
+    Assert (@($run.Result.Summary.SemanticModels)[0].status -eq "Unknown" -and $run.Result.Summary.Result -eq "Unverified") "A model history with two new refreshes is unverified"
+    $checks++
+
+    # --- December 14: a model whose status could not be read -------------------------------------
+
+    # 33. The status read by request ID is refused, but the history lists the same
+    #     request ID: the outcome is read from there.
+    Reset-FakeService -ExactForbidden $true -ModelScript @("Unknown", "Completed")
+    $run = Invoke-Scenario $byName
+    Assert (-not $run.Result.Failed -and @($run.Result.Summary.SemanticModels)[0].status -eq "Succeeded") "The exact request ID in the history confirms the outcome"
+    Assert ($run.Log -match "status read from the refresh history by its exact request ID") "The fallback is logged"
+    $checks++
+
+    # 34. Every status read is refused: the model is Unknown and the run shows
+    #     "Status unverified", not Failed. The 403 details are logged, and no second
+    #     refresh is submitted.
+    Reset-FakeService -AllForbidden $true
+    $run = Invoke-Scenario $byName
+    $model = @($run.Result.Summary.SemanticModels)[0]
+    Assert ($model.status -eq "Unknown") "Unreadable status ends as Unknown"
+    Assert ($run.Result.Summary.Result -eq "Unverified" -and $run.Status.result -eq "Unverified" -and $run.Status.datasetStatus -eq "Unverified") "The run and the model are unverified, not failed"
+    Assert ($run.Log -match "status read failure details: HTTP 403; service error code TokenExpired; service request ID fake-request-id-403") "The service error code and request ID are logged"
+    Assert ($model.error -match "TokenExpired") "The model's error carries the service error code"
+    Assert ((Get-PostCount "/datasets/") -eq 1) "Monitoring never submits a second refresh"
+    Assert ($run.Log -notmatch "Bearer") "No authorization value is logged"
+    Assert ($global:RunnerTestSent[0].HtmlBody -match "Status unverified") "The email shows the model as unverified"
+    $checks++
+
+    # 35. A reported failure stays Failed, even next to an unverified item.
+    Reset-FakeService -DataflowScripts @{ $script:Ids.df1 = @("running", "competing"); $script:Ids.df3 = @("running", "Failed") }
+    $run = Invoke-Scenario $byName
+    Assert ($run.Result.Summary.Result -eq "Failed" -and $run.Status.dataflowStatus -eq "Failed") "A reported failure wins over an unverified result"
     $checks++
 } finally {
     Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue

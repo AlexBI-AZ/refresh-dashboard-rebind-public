@@ -275,10 +275,14 @@ $gitignore = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot ".gitignore"
 Assert ($gitignore -match '(?m)^refresh-runs/\r?$') ".gitignore lists refresh-runs/"
 Assert (-not [regex]::IsMatch($serverSource, '[^\x00-\x7F]')) "server.ps1 stays ASCII-only"
 
-# An unverified (Unknown) item is shown red, like a failure.
+# An unverified (Unknown) item is shown amber as "Status unverified", apart from a
+# failure the service reported.
 $html = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "index.html"))
-Assert ($html -match "const fail = \[[^\]]*'Unknown'") "The status dots treat Unknown as a failure"
-Assert ($html -match "detail\.status === 'Unknown'\) cls = 'failed'") "Semantic model rows treat Unknown as a failure"
+Assert ($html -notmatch "const fail = \[[^\]]*'Unknown'") "The status dots do not treat Unknown as a failure"
+Assert ($html -match "const unverified = \['Unverified','Unknown'\]") "The status dots show Unverified and Unknown as unverified"
+Assert ($html -match "detail\.status === 'Unknown'\) cls = 'unverified'") "Semantic model rows show Unknown as unverified"
+Assert ($html -match "state\.result === 'Unverified'\) \{\s*//[^\n]*\n\s*setStatus\('Status unverified', 'unverified'\)") "The run badge says Status unverified"
+Assert ($html -match "\.status-badge\.unverified \{") "The unverified badge has its own style"
 
 # Model only: a per-run box that sends no dataflows, never saved with the profile,
 # and a neutral "skipped" dataflow dot decided from the status itself.
@@ -469,10 +473,20 @@ function New-PowerBiAuthContext {
     [pscustomobject]@{ Mode = $Mode; Client = "test client"; Scopes = "test scope" }
 }
 function Get-PowerBiAccessToken {
-    param($Context)
+    param($Context, [switch]$ForceRefresh)
     if ($Context.Mode -eq "service-principal") { throw "Certificate rejected by Entra" }
     if (-not $script:deviceSignedIn) { throw "No saved device sign-in" }
+    if ($ForceRefresh -and $script:forcedToken) { return $script:forcedToken }
+    if ($script:silentToken) { return $script:silentToken }
     "renewed-device-token"
+}
+function New-TestJwt {
+    # An unsigned token with only an "exp" claim, minutes from now.
+    param([double]$Minutes, [string]$Tag)
+    $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+    $exp = [long]((Get-Date).ToUniversalTime().AddMinutes($Minutes) - $epoch).TotalSeconds
+    $encode = { param([string]$Text) [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+    return (& $encode '{"alg":"none"}') + "." + (& $encode ('{"exp":' + $exp + '}')) + ".$Tag"
 }
 function Get-MsalToken {
     param($PublicClientApplication, $Scopes, [switch]$DeviceCode, $Timeout, $ErrorAction)
@@ -526,6 +540,20 @@ Assert ([string]$env:POWERBI_REFRESH_AUTH_MODE -eq $configuredMode) "The device 
 Assert ((Get-Token) -eq "test-device-token") "Later requests use the delegated token"
 $global:cachedTokenAt = (Get-Date).AddMinutes(-41)
 Assert ((Get-Token) -eq "renewed-device-token") "Renewal keeps the delegated identity"
+# A token close to its own expiry is not reused, however recently the panel received it,
+# and a silent request that returns one is repeated with a forced renewal.
+$script:silentToken = New-TestJwt 5 "silent-short"
+$script:forcedToken = New-TestJwt 70 "forced-fresh"
+$global:cachedToken = New-TestJwt 4 "cached-short"
+$global:cachedTokenAt = Get-Date
+Assert ((Get-Token) -like "*.forced-fresh") "A cached token near its expiry is replaced by a renewed one"
+Assert ((Get-Token) -like "*.forced-fresh") "A fresh token is reused"
+$global:cachedTokenAt = (Get-Date).AddMinutes(-41)
+$script:forcedToken = $null
+Assert ((Get-Token) -like "*.silent-short") "When a forced renewal is unavailable the short token is still returned"
+$script:silentToken = $null
+$global:cachedTokenAt = (Get-Date).AddMinutes(-41)
+Assert ((Get-Token) -eq "renewed-device-token") "An opaque token is cached by age as before"
 $psi = New-RefreshRunnerStartInfo -RefreshRequest $request -RunnerPath $runnerPath -StatusFile $statusPath -ErrorLogPath $errorPath -Token $global:cachedToken -AuthMode $global:authMode
 Assert ($psi.EnvironmentVariables["POWERBI_REFRESH_AUTH_MODE"] -eq "delegated") "The worker uses delegated mode for renewal and email even if the PC uses a certificate"
 

@@ -55,6 +55,29 @@ $historyRow = [pscustomobject]@{ startTime = "2026-11-18T13:41:29.15"; status = 
 Assert ($null -ne (Select-RefreshCurrentEntry -Entries @($historyRow) -TriggeredAt $triggeredAt)) "An unmarked history time is compared as UTC"
 $checks++
 
+# --- this run's entry by identifier (December 14: the local clock ran 8 seconds ahead) ---
+$serviceTime = ConvertTo-RefreshServerTime "Mon, 14 Dec 2026 09:00:00 GMT"
+Assert ($serviceTime -eq (New-Object DateTime 2026, 12, 14, 9, 0, 0, ([DateTimeKind]::Utc)) -and $serviceTime.Kind -eq [DateTimeKind]::Utc) "A Date header is read as UTC"
+Assert ($null -eq (ConvertTo-RefreshServerTime "") -and $null -eq (ConvertTo-RefreshServerTime "soon")) "A missing or unreadable Date header gives no time"
+$window = @{ NotBefore = $serviceTime.AddSeconds(-30); NotAfter = $serviceTime.AddMinutes(10) }
+$old = [pscustomobject]@{ id = "old"; startTime = "2026-12-13T09:00:00Z"; status = "Success" }
+$running = [pscustomobject]@{ id = "running-before"; startTime = "2026-12-14T08:59:50Z"; status = "InProgress" }
+$mine = [pscustomobject]@{ id = "MINE"; startTime = "2026-12-14T08:59:58.36Z"; status = "Success" }
+$other = [pscustomobject]@{ id = "other"; startTime = "2026-12-14T09:00:04Z"; status = "InProgress" }
+$late = [pscustomobject]@{ id = "late"; startTime = "2026-12-14T09:30:00Z"; status = "InProgress" }
+$pick = Select-RefreshNewEntry -Entries @($old, $running, $mine) -KnownIds @("old", "running-before") @window
+Assert ($pick.Outcome -eq "Matched" -and $pick.Entry.id -eq "MINE") "The one new identifier is this run's, whatever the local clock says"
+Assert ((Select-RefreshNewEntry -Entries @($old, $running, $mine) -KnownIds @("OLD", "RUNNING-BEFORE") @window).Entry.id -eq "MINE") "Identifiers compare without case"
+Assert ((Select-RefreshNewEntry -Entries @($old, $running) -KnownIds @("old", "running-before") @window).Outcome -eq "Waiting") "Nothing new yet means waiting"
+Assert ((Select-RefreshNewEntry -Entries @($old, $mine, $other) -KnownIds @("old") @window).Outcome -eq "Ambiguous") "Two new entries in the window cannot be told apart"
+Assert ((Select-RefreshNewEntry -Entries @($old, $mine, $late) -KnownIds @("old") @window).Entry.id -eq "MINE") "A new entry outside the window is not a candidate"
+Assert ((Select-RefreshNewEntry -Entries @($old, $mine) -KnownIds ([string[]]@()) @window).Entry.id -eq "MINE") "An empty history before submitting still identifies by elimination"
+Assert ((Select-RefreshNewEntry -Entries @($running, $mine) -KnownIds $null @window).Outcome -eq "Ambiguous") "Without a snapshot, an entry already running inside the window is a candidate too"
+Assert ((Select-RefreshNewEntry -Entries @($old, $mine) -KnownIds $null @window).Entry.id -eq "MINE") "Without a snapshot, the window alone decides"
+$row = [pscustomobject]@{ requestId = "r-1"; startTime = "2026-12-14T08:59:59.5"; status = "Unknown" }
+Assert ((Select-RefreshNewEntry -Entries @($row) -KnownIds @("r-0") -IdProperty "requestId" @window).Entry.requestId -eq "r-1") "Model history rows match by request ID"
+$checks++
+
 # --- time stamps --------------------------------------------------------------------------
 Assert ((ConvertTo-RefreshUtcStamp $null) -eq "") "A missing time stays empty"
 Assert ((ConvertTo-RefreshUtcStamp "2026-11-10T17:07:31.787Z") -like "2026-11-10T17:07:31*Z") "A Z time keeps its instant"

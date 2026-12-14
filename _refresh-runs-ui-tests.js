@@ -267,6 +267,24 @@ async function main() {
   assert.deepEqual(logLines(), []);
   checks++;
 
+  // 13. A run whose model status could not be confirmed (Unknown) is shown as
+  //     "Status unverified" in amber, not as Failed, even though it carries an error text.
+  const RUN_UNVERIFIED = '20261126-111808-5e5e5e5e';
+  const unverifiedError = 'Semantic model \'Finance Dashboard\': Status unreadable after 20 consecutive attempts';
+  runs.unshift({ id: RUN_UNVERIFIED, name: 'Finance hourly', live: false, dataflowCount: 0, modelCount: 1, modelLabel: MY,
+    status: listStatus({ result: 'Unverified', datasetStatus: 'Unverified', error: unverifiedError }) });
+  await run('pollRefreshRuns()');
+  const unverifiedCard = cards().find(card => card.includes("selectRefreshRun('" + RUN_UNVERIFIED + "')"));
+  assert.match(unverifiedCard, /class="run-card-status unverified">Status unverified</);
+  assert.match(unverifiedCard, /class="dot unverified" title="Semantic models"/);
+  statuses[RUN_UNVERIFIED] = { body: fullStatus([], { result: 'Unverified', datasetStatus: 'Unverified', error: unverifiedError,
+    semanticModelDetails: [{ id: MY, workspaceId: WS, name: 'Finance Dashboard', workspaceName: 'Contoso DEV', status: 'Unknown', error: 'Status unreadable' }] }) };
+  await run("selectRefreshRun('" + RUN_UNVERIFIED + "')");
+  assert.equal(element('statusBadge').textContent, 'Status unverified');
+  assert.equal(element('statusBadge').className, 'status-badge unverified');
+  assert.match(element('semanticStatusList').innerHTML, /dot unverified[\s\S]*Contoso DEV: Status unverified - Status unreadable/);
+  checks++;
+
   console.log('Refresh runs UI tests OK (' + checks + ' checks)');
 }
 

@@ -93,4 +93,5 @@ $initialToken = $null
 
 if ($null -eq $result) { return }
 $result.Summary | Format-List | Out-Host
+if ($result.Failed -and [string]$result.Summary.Result -eq "Unverified") { throw "Refresh finished, but its result could not be verified; no refresh failure was reported. Review local artifacts at $($result.RunFolder)" }
 if ($result.Failed) { throw "Refresh completed with errors. Review local artifacts at $($result.RunFolder)" }

@@ -155,11 +155,16 @@ $summaryItems = @(
 $email = New-ValidationEmailContent -RefreshSummary ([pscustomobject]@{ Dataflows = $summaryItems; SemanticModels = @() }) -RunFolder "C:\run" -StartedAt (Get-Date).AddMinutes(-5) -EndedAt (Get-Date) -Title "Report"
 Assert $email.RefreshFailed "Any status other than success should mark the email as an error outcome"
 Assert ($email.Subject -match "refresh failed") "The subject should say the refresh failed"
-foreach ($status in @("Succeeded", "Failed", "Skipped", "Unknown")) {
+foreach ($status in @("Succeeded", "Failed", "Skipped")) {
     Assert ($email.HtmlBody -match ">$status</td>") "The email should show the status '$status'"
 }
+# Unknown is the runner's word for an outcome it could not confirm; the email says so.
+Assert ($email.HtmlBody -match ">Status unverified</td>" -and $email.HtmlBody -notmatch ">Unknown</td>") "The email should show Unknown as 'Status unverified'"
 $unknownOnly = New-ValidationEmailContent -RefreshSummary ([pscustomobject]@{ Dataflows = @($summaryItems[3]); SemanticModels = @() }) -RunFolder "C:\run" -StartedAt (Get-Date).AddMinutes(-1) -EndedAt (Get-Date) -Title "Report"
-Assert $unknownOnly.RefreshFailed "An Unknown item alone should still read as a failed refresh"; $checks++
+Assert $unknownOnly.RefreshFailed "An Unknown item alone is still not a successful refresh"
+Assert ($unknownOnly.Subject -match "refresh not verified" -and $unknownOnly.Subject -notmatch "refresh failed") "An Unknown item alone reads as not verified, not failed"
+$unknownAndSkipped = New-ValidationEmailContent -RefreshSummary ([pscustomobject]@{ Dataflows = @($summaryItems[3]); SemanticModels = @($summaryItems[2]) }) -RunFolder "C:\run" -StartedAt (Get-Date).AddMinutes(-1) -EndedAt (Get-Date) -Title "Report"
+Assert ($unknownAndSkipped.Subject -match "refresh not verified") "A model skipped after an unverified dataflow is still not verified, not failed"; $checks++
 $refreshEmailSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "refresh-email.ps1"))
 Assert ($refreshEmailSource -notmatch 'function Get-RefreshEmailContent') "The plain refresh email builder must stay gone"
 $engineText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "runtime\refresh-engine.ps1"))

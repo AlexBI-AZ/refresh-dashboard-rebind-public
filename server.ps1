@@ -59,6 +59,8 @@ try {
 # worker renews its token with. A run uses the panel's sign-in method at launch for
 # renewal and email, even if the panel switches methods later.
 . (Join-Path $scriptDir "runtime\powerbi-auth.ps1")
+# Pure refresh helpers; Get-Token reads a token's own expiry with Test-RefreshTokenNearExpiry.
+. (Join-Path $scriptDir "runtime\refresh-core.ps1")
 # Read-only lookups behind the Refresh tab's name pickers (workspaces, reports, semantic
 # models, dataflows, lineage). Same engine as the runner; see Invoke-CatalogRequest.
 . (Join-Path $scriptDir "runtime\refresh-catalog.ps1")
@@ -130,7 +132,10 @@ function Get-Token {
     }
     $changingMode = $mode -ne $global:authMode
     if (-not $changingMode) {
-        if ($global:cachedToken -and $global:cachedTokenAt -and ((Get-Date) - $global:cachedTokenAt) -lt $tokenRenewalAge) {
+        # The time the panel received a token says nothing about its age: a silent
+        # sign-in may return one cached long ago. A token close to its own expiry is
+        # neither reused nor handed to a refresh worker.
+        if ($global:cachedToken -and $global:cachedTokenAt -and ((Get-Date) - $global:cachedTokenAt) -lt $tokenRenewalAge -and -not (Test-RefreshTokenNearExpiry $global:cachedToken)) {
             return $global:cachedToken
         }
         $global:cachedToken = $null
@@ -143,6 +148,11 @@ function Get-Token {
 
     try {
         $token = Get-PowerBiAccessToken -Context $authContext
+        if (Test-RefreshTokenNearExpiry $token) {
+            # A silent request returns a cached token until shortly before it expires.
+            # Ask for a fresh one; keep the current one if that fails.
+            try { $token = Get-PowerBiAccessToken -Context $authContext -ForceRefresh } catch { }
+        }
     } catch {
         if ($mode -ne "delegated") { throw }
         if (-not $Interactive) { throw "Not authenticated" }
@@ -686,7 +696,7 @@ function Get-RefreshRunStatus {
     foreach ($property in $entry.Status.PSObject.Properties) { $effective[$property.Name] = $property.Value }
     if ($effective["running"] -eq $true -and -not $entry.Live) {
         $effective["running"] = $false
-        if (@("Succeeded", "Failed") -notcontains [string]$effective["result"]) { $effective["result"] = "Failed" }
+        if (@("Succeeded", "Failed", "Unverified") -notcontains [string]$effective["result"]) { $effective["result"] = "Failed" }
         if ([string]::IsNullOrEmpty([string]$effective["error"])) {
             $effective["error"] = "The refresh worker stopped before the run finished. See refresh-runs\$runId\errors.log."
         }

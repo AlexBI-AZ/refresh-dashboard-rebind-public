@@ -33,11 +33,26 @@ $script:RefreshTokenRenewal = [TimeSpan]::FromMinutes(45)
 # After a failed scheduled renewal the current token is kept and renewal is tried
 # again after this interval; the token is still valid for a while.
 $script:RefreshRenewalRetry = [TimeSpan]::FromMinutes(5)
+# A token is renewed this long before its known expiry, whatever its age.
+$script:RefreshExpiryMargin = [TimeSpan]::FromMinutes(10)
+# Matching this run's entry in a history (Select-RefreshNewEntry). The window opens a
+# little before the service's own time in the submit response, or further before the
+# local trigger time when that response carried no Date header, because the local
+# clock may be off. A new entry must appear within the visibility wait.
+$script:RefreshMatchServerSlackSeconds = 30
+$script:RefreshMatchLocalSkewSeconds = 120
+$script:RefreshMatchWaitMinutes = 10
 $script:RefreshQuiet = $false
 
 $script:RefreshAuthContext = $null
 $script:RefreshHeaders = $null
 $script:RefreshTokenAcquiredAt = [datetime]::MinValue
+# UTC expiry of the current token, or $null when it is not known.
+$script:RefreshTokenExpiresOn = $null
+$script:RefreshRenewalNotBefore = [datetime]::MinValue
+# Per item ("<workspaceId>/<id>"): the identifiers seen before its refresh was
+# submitted, the accepted start window and the entry matched to it.
+$script:RefreshMatchState = @{}
 $script:RefreshAuthMode = ""
 $script:RefreshLogFile = $null
 $script:RefreshStatusFile = $null
@@ -103,26 +118,51 @@ function Write-RefreshLog {
 function Get-RefreshDataflowPhaseText {
     param([object[]]$Dataflows)
 
-    $succeeded = @($Dataflows | Where-Object { $_.status -eq "Succeeded" }).Count
-    $failed = @($Dataflows | Where-Object { $_.status -in @("Failed", "Unknown") }).Count
-    return "Running ($succeeded/$(@($Dataflows).Count); $failed failed)"
+    return Get-RefreshProgressText $Dataflows
+}
+
+function Get-RefreshProgressText {
+    # "Running (1/2; 0 failed)", with ", 1 unverified" when a result could not be confirmed.
+    param([object[]]$Items)
+
+    $succeeded = @($Items | Where-Object { $_.status -eq "Succeeded" }).Count
+    $failed = @($Items | Where-Object { $_.status -eq "Failed" }).Count
+    $unverified = @($Items | Where-Object { $_.status -eq "Unknown" }).Count
+    $suffix = if ($unverified -gt 0) { ", $unverified unverified" } else { "" }
+    return "Running ($succeeded/$(@($Items).Count); $failed failed$suffix)"
 }
 
 function Get-RefreshFinalDataflowStatus {
-    # The Control Panel knows Success and Failed. An unverified (Unknown) dataflow
-    # is not a success, so its dot turns red; the row itself still says Unknown.
+    # Success, Failed, or Unverified when no dataflow failed but the result of one
+    # or more could not be confirmed (Unknown). An unverified dataflow is not a
+    # success; the Control Panel shows it apart from a reported failure.
     param([object[]]$Dataflows)
 
-    if (@($Dataflows | Where-Object { $_.status -ne "Succeeded" }).Count -gt 0) { return "Failed" }
+    if (@($Dataflows | Where-Object { $_.status -notin @("Succeeded", "Unknown") }).Count -gt 0) { return "Failed" }
+    if (@($Dataflows | Where-Object { $_.status -eq "Unknown" }).Count -gt 0) { return "Unverified" }
     return "Success"
 }
 
 function Get-RefreshFinalModelStatus {
     param([object[]]$Models)
 
-    if (@($Models | Where-Object { $_.status -in @("Failed", "Unknown") }).Count -gt 0) { return "Failed" }
+    if (@($Models | Where-Object { $_.status -eq "Failed" }).Count -gt 0) { return "Failed" }
+    if (@($Models | Where-Object { $_.status -eq "Unknown" }).Count -gt 0) { return "Unverified" }
     if (@($Models | Where-Object { $_.status -eq "Skipped" }).Count -gt 0) { return "Skipped" }
     return "Completed"
+}
+
+function Get-RefreshRunResult {
+    # Succeeded; Unverified when nothing was reported as failed but at least one
+    # result could not be confirmed (the run never observed a failure); otherwise Failed.
+    param([object[]]$Dataflows, [object[]]$Models, [bool]$RefreshFailed, [bool]$UnexpectedError)
+
+    if (-not $RefreshFailed) { return "Succeeded" }
+    if ($UnexpectedError) { return "Failed" }
+    $items = @(@($Dataflows) + @($Models) | Where-Object { $null -ne $_ })
+    if (@($items | Where-Object { $_.status -eq "Failed" }).Count -gt 0) { return "Failed" }
+    if (@($items | Where-Object { $_.status -eq "Unknown" }).Count -gt 0) { return "Unverified" }
+    return "Failed"
 }
 
 function Publish-RefreshStatus {
@@ -147,6 +187,18 @@ function Publish-RefreshStatus {
 
 # --- authorization ------------------------------------------------------------------------
 
+function Set-RefreshAuthorizationToken {
+    # Uses a token and schedules its renewal from its own expiry when that can be read.
+    # The time it was received says nothing about its age: a silent sign-in may return
+    # a token cached long ago, and the Control Panel may have held it for a while.
+    param([Parameter(Mandatory = $true)][string]$Token)
+
+    $script:RefreshHeaders = @{ Authorization = "Bearer $Token"; "Content-Type" = "application/json" }
+    $script:RefreshTokenAcquiredAt = Get-Date
+    $script:RefreshTokenExpiresOn = Get-RefreshTokenExpiry $Token
+    $script:RefreshRenewalNotBefore = [datetime]::MinValue
+}
+
 function Set-RefreshAuthorization {
     # Builds the authentication context once per run, then renews through the
     # shared module (a silent certificate request or a silent MSAL-cache hit).
@@ -154,21 +206,27 @@ function Set-RefreshAuthorization {
 
     if ($null -eq $script:RefreshAuthContext) { $script:RefreshAuthContext = New-PowerBiAuthContext }
     $token = Get-PowerBiAccessToken -Context $script:RefreshAuthContext -ForceRefresh:$ForceRefresh
-    $script:RefreshHeaders = @{ Authorization = "Bearer $token"; "Content-Type" = "application/json" }
-    $script:RefreshTokenAcquiredAt = Get-Date
+    Set-RefreshAuthorizationToken -Token $token
     $script:RefreshAuthMode = [string]$script:RefreshAuthContext.Mode
-    if ($ForceRefresh) { Write-RefreshLog "Power BI authorization renewed ($Reason) using $($script:RefreshAuthMode) authentication." }
+    if ($ForceRefresh) { Write-RefreshLog "Power BI authorization renewed ($Reason) using $($script:RefreshAuthMode) authentication$(Get-RefreshTokenExpiryText)." }
+}
+
+function Get-RefreshTokenExpiryText {
+    # "; token valid until 10:33:10 UTC" for the log, or "" when the expiry is unknown.
+    if ($null -eq $script:RefreshTokenExpiresOn) { return "" }
+    return "; token valid until $($script:RefreshTokenExpiresOn.ToString('HH:mm:ss')) UTC"
 }
 
 function Initialize-RefreshAuthorization {
     # The Control Panel signs in and hands over that token, with the mode it used
     # (service-principal or delegated); it is used until the first renewal, which
-    # goes through powerbi-auth.ps1 like every other renewal.
+    # goes through powerbi-auth.ps1 like every other renewal. A token whose expiry
+    # cannot be read is treated as old and renewed before its first use.
     param([AllowNull()][string]$InitialToken, [AllowNull()][string]$InitialMode)
 
     if (-not [string]::IsNullOrWhiteSpace($InitialToken)) {
-        $script:RefreshHeaders = @{ Authorization = "Bearer $InitialToken"; "Content-Type" = "application/json" }
-        $script:RefreshTokenAcquiredAt = Get-Date
+        Set-RefreshAuthorizationToken -Token $InitialToken
+        if ($null -eq $script:RefreshTokenExpiresOn) { $script:RefreshTokenAcquiredAt = [datetime]::MinValue }
         $modeText = if ([string]::IsNullOrWhiteSpace($InitialMode)) { "unknown mode" } else { $InitialMode.Trim() }
         $script:RefreshAuthMode = "$modeText (Control Panel sign-in)"
         return
@@ -176,17 +234,87 @@ function Initialize-RefreshAuthorization {
     Set-RefreshAuthorization
 }
 
+function Test-RefreshRenewalDue {
+    # Renewal is due at the scheduled age, or once the token is within the margin of
+    # its known expiry, whichever comes first.
+    if ($null -eq $script:RefreshHeaders) { return $true }
+    if (((Get-Date) - $script:RefreshTokenAcquiredAt) -ge $script:RefreshTokenRenewal) { return $true }
+    if ($null -ne $script:RefreshTokenExpiresOn -and (Get-Date).ToUniversalTime() -ge ($script:RefreshTokenExpiresOn - $script:RefreshExpiryMargin)) { return $true }
+    return $false
+}
+
 function Confirm-RefreshAuthorization {
     # Scheduled renewal. When it fails and a token is still held, keep using it and
     # try again a few minutes later instead of failing the run.
-    if ($null -ne $script:RefreshHeaders -and ((Get-Date) - $script:RefreshTokenAcquiredAt) -lt $script:RefreshTokenRenewal) { return }
+    if (-not (Test-RefreshRenewalDue)) { return }
+    if ($null -ne $script:RefreshHeaders -and (Get-Date) -lt $script:RefreshRenewalNotBefore) { return }
     try {
         Set-RefreshAuthorization -ForceRefresh -Reason "scheduled token renewal"
     } catch {
         if ($null -eq $script:RefreshHeaders) { throw }
-        Write-RefreshLog "WARNING: Scheduled token renewal failed; keeping the current token for now: $(Get-RefreshShortError $_)"
-        $script:RefreshTokenAcquiredAt = (Get-Date) - $script:RefreshTokenRenewal + $script:RefreshRenewalRetry
+        Write-RefreshLog "WARNING: Scheduled token renewal failed; keeping the current token for now$(Get-RefreshTokenExpiryText): $(Get-RefreshShortError $_)"
+        $script:RefreshRenewalNotBefore = (Get-Date) + $script:RefreshRenewalRetry
     }
+}
+
+function Get-RefreshServiceErrorCode {
+    # The service's own error code from a refused call's body ("TokenExpired",
+    # "PowerBINotAuthorizedException", ...), or "". Reads only the body PowerShell
+    # already kept, so the response stream stays available to Get-RefreshRequestError.
+    param([AllowNull()][object]$ErrorRecord)
+
+    try {
+        $text = [string]$ErrorRecord.ErrorDetails.Message
+        if ([string]::IsNullOrWhiteSpace($text)) { return "" }
+        $parsed = $text | ConvertFrom-Json -ErrorAction Stop
+        $codes = @([string]$parsed.error.code)
+        if ($null -ne $parsed.error -and $null -ne $parsed.error.PSObject.Properties["pbi.error"]) { $codes += [string]$parsed.error."pbi.error".code }
+        return (@($codes | Where-Object { $_ }) -join "/")
+    } catch {
+        return ""
+    }
+}
+
+function Get-RefreshResponseRequestId {
+    # The service's request identifier of a refused call (the RequestId response
+    # header), for a support case, or "". Never a credential.
+    param([AllowNull()][object]$ErrorRecord)
+
+    foreach ($name in @("RequestId", "x-ms-request-id")) {
+        try {
+            $value = [string]$ErrorRecord.Exception.Response.Headers[$name]
+            if (-not [string]::IsNullOrWhiteSpace($value)) { return (Get-RefreshShortError $value) }
+        } catch { }
+    }
+    return ""
+}
+
+function Test-RefreshTokenSuspect {
+    # Whether a 403 may come from an expired token rather than missing access: the
+    # service says so, or this token's expiry is unknown or has passed. Power BI
+    # answers an expired token with 403 TokenExpired as well as with 401.
+    param([AllowNull()][object]$ErrorRecord)
+
+    if ((Get-RefreshServiceErrorCode $ErrorRecord) -match 'TokenExpired') { return $true }
+    if ($null -eq $script:RefreshTokenExpiresOn) { return $true }
+    return (Get-Date).ToUniversalTime() -ge $script:RefreshTokenExpiresOn
+}
+
+function Get-RefreshFailureDiagnostic {
+    # One log line for a refused call: HTTP status, service error code, the service's
+    # request identifier and the token's expiry. No header or token value is written.
+    param([AllowNull()][object]$ErrorRecord)
+
+    $parts = @()
+    $status = Get-RefreshHttpStatusCode $ErrorRecord
+    if ($status -gt 0) { $parts += "HTTP $status" }
+    $code = Get-RefreshServiceErrorCode $ErrorRecord
+    $parts += if ($code) { "service error code $code" } else { "no service error code in the response" }
+    $requestId = Get-RefreshResponseRequestId $ErrorRecord
+    if ($requestId) { $parts += "service request ID $requestId" }
+    $parts += "at $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) UTC"
+    $parts += if ($null -eq $script:RefreshTokenExpiresOn) { "token expiry unknown" } else { "token valid until $($script:RefreshTokenExpiresOn.ToString('HH:mm:ss')) UTC" }
+    return ($parts -join "; ")
 }
 
 function Throw-RefreshRejectedAuthorization {
@@ -215,11 +343,25 @@ function Invoke-PowerBiRequest {
         try {
             return Invoke-RestMethod @request
         } catch {
-            if ((Get-RefreshHttpStatusCode $_) -eq 401 -and $attempt -eq 0) {
+            $status = Get-RefreshHttpStatusCode $_
+            if ($status -eq 401 -and $attempt -eq 0) {
                 Set-RefreshAuthorization -ForceRefresh -Reason "an unauthorized Power BI response"
                 continue
             }
-            if ((Get-RefreshHttpStatusCode $_) -eq 401) { Throw-RefreshRejectedAuthorization }
+            if ($status -eq 401) { Throw-RefreshRejectedAuthorization }
+            # A read refused with 403 is retried once with a renewed token when the
+            # token may have expired. A POST is never repeated: it could start a second refresh.
+            if ($status -eq 403 -and $attempt -eq 0 -and $Method -eq "GET" -and (Test-RefreshTokenSuspect $_)) {
+                $refused = $_
+                Write-RefreshLog "Power BI refused a read (403) that an expired token can cause ($(Get-RefreshFailureDiagnostic $refused)); renewing and reading again."
+                try {
+                    Set-RefreshAuthorization -ForceRefresh -Reason "a forbidden Power BI response"
+                } catch {
+                    Write-RefreshLog "WARNING: Token renewal after the 403 failed: $(Get-RefreshShortError $_)"
+                    throw $refused
+                }
+                continue
+            }
             throw
         }
     }
@@ -615,40 +757,171 @@ function Get-RefreshModelActivity {
 
 # --- the chain --------------------------------------------------------------------------------
 
+function Get-RefreshResponseHeader {
+    # One header of a web response, or "" when it is missing.
+    param([AllowNull()][object]$Response, [string]$Name)
+
+    try { return [string]$Response.Headers[$Name] } catch { return "" }
+}
+
+function Read-RefreshKnownIds {
+    # The identifiers already in a history just before this run submits its refresh,
+    # so the poll can tell this run's entry from older ones and from an entry that was
+    # already running. Returns Ids and Entries, or $null when the history cannot be read.
+    param([string]$Uri, [string]$IdProperty, [string]$Label)
+
+    try {
+        $history = Invoke-PowerBiRequest -Method GET -Uri $Uri
+    } catch {
+        if (Test-RefreshAuthorizationError $_) { throw }
+        Write-RefreshLog "WARNING: The refresh history of $Label could not be read before submitting ($(Get-RefreshShortError $_)); this run's entry will be matched by its start time only."
+        return $null
+    }
+    $entries = @(@($history.value) | Where-Object { $null -ne $_ })
+    $ids = [string[]]@($entries | ForEach-Object { [string]$_.$IdProperty } | Where-Object { $_ })
+    return [pscustomobject]@{ Ids = $ids; Entries = $entries }
+}
+
+function New-RefreshMatchState {
+    # Records what Resolve-RefreshRunEntry needs to find this run's entry: the known
+    # identifiers and the start window. The window is anchored on the service's own
+    # time from the submit response; without it, on the local trigger time with room
+    # for a local clock that is off.
+    param(
+        [Parameter(Mandatory = $true)][object]$Item,
+        [AllowNull()][object]$Snapshot,
+        [AllowNull()][object]$ServerTime
+    )
+
+    $local = ConvertTo-RefreshUtcDate ([string]$Item.triggeredAt)
+    if ($null -ne $ServerTime) {
+        $notBefore = ([datetime]$ServerTime).AddSeconds(-$script:RefreshMatchServerSlackSeconds)
+        $notAfter = ([datetime]$ServerTime).AddMinutes($script:RefreshMatchWaitMinutes)
+        $anchor = "service time"
+    } else {
+        $notBefore = $local.AddSeconds(-$script:RefreshMatchLocalSkewSeconds)
+        $notAfter = $local.AddMinutes($script:RefreshMatchWaitMinutes).AddSeconds($script:RefreshMatchLocalSkewSeconds)
+        $anchor = "local time (no service time in the response)"
+    }
+    $knownIds = if ($null -eq $Snapshot) { $null } else { [string[]]@($Snapshot.Ids) }
+    $script:RefreshMatchState["$($Item.workspaceId)/$($Item.id)"] = @{
+        KnownIds = $knownIds
+        NotBefore = $notBefore
+        NotAfter = $notAfter
+        Anchor = $anchor
+        SubmittedAt = Get-Date
+        MatchedId = ""
+        WaitingPolls = 0
+        HistoryFallbackLogged = $false
+    }
+}
+
+function Set-RefreshUnmatched {
+    param([object]$Item, [string]$Label, [string]$Message, [string]$LogText)
+
+    $Item.status = "Unknown"
+    $Item.error = $Message
+    Write-RefreshLog "$Label`: UNKNOWN - $LogText"
+}
+
+function Resolve-RefreshRunEntry {
+    # This run's entry in a history read (dataflow transactions or model refresh
+    # history), or $null while it is not listed yet. Stops the item as Unknown, with
+    # the reason, when the entry cannot be told apart from another refresh or does
+    # not appear within $script:RefreshMatchWaitMinutes.
+    param([object]$Item, [string]$Kind, [object[]]$Entries, [string]$IdProperty)
+
+    $match = $script:RefreshMatchState["$($Item.workspaceId)/$($Item.id)"]
+    if ($null -eq $match) {
+        # Started without a submit record (an older caller): the start-time rule.
+        return Select-RefreshCurrentEntry -Entries $Entries -TriggeredAt ([string]$Item.triggeredAt)
+    }
+    $label = "$Kind '$($Item.name)' in '$($Item.workspaceName)'"
+    $window = "$($match.NotBefore.ToString('HH:mm:ss'))-$($match.NotAfter.ToString('HH:mm:ss')) UTC by $($match.Anchor)"
+    $selection = Select-RefreshNewEntry -Entries $Entries -KnownIds $match.KnownIds -NotBefore $match.NotBefore -NotAfter $match.NotAfter -IdProperty $IdProperty
+
+    if ($selection.Outcome -eq "Matched") {
+        $id = [string]$selection.Entry.$IdProperty
+        if (-not $match.MatchedId) {
+            $match.MatchedId = $id
+            $how = if ($null -eq $match.KnownIds) { "by its start time (the history could not be read before submitting)" } else { "as the one new history entry since submitting" }
+            Write-RefreshLog "$label`: this run's refresh identified $how (ID $id, started $(ConvertTo-RefreshUtcStamp $selection.Entry.startTime))."
+            return $selection.Entry
+        }
+        if ($match.MatchedId -ieq $id) { return $selection.Entry }
+    }
+    if ($selection.Outcome -eq "Ambiguous" -or ($selection.Outcome -eq "Matched" -and $match.MatchedId)) {
+        $count = [math]::Max(2, [int]$selection.Count)
+        Set-RefreshUnmatched -Item $Item -Label $label `
+            -Message "This run's refresh could not be told apart from another one: more than one new refresh started in the same window (another caller or a schedule). Its result was not confirmed - check the refresh history in the Power BI service." `
+            -LogText "$count new history entries started in this run's window ($window); none is taken as this run's result."
+        return $null
+    }
+
+    if ($match.MatchedId) {
+        $entry = @($Entries | Where-Object { $null -ne $_ -and [string]$_.$IdProperty -ieq $match.MatchedId }) | Select-Object -First 1
+        if ($null -ne $entry) { return $entry }
+    }
+    if (((Get-Date) - $match.SubmittedAt).TotalMinutes -ge $script:RefreshMatchWaitMinutes) {
+        $what = if ($match.MatchedId) { "is no longer listed in" } else { "did not appear in" }
+        Set-RefreshUnmatched -Item $Item -Label $label `
+            -Message "This run's refresh $what the refresh history within $($script:RefreshMatchWaitMinutes) minutes of being accepted. It may still run - check the refresh history in the Power BI service." `
+            -LogText "no matching history entry within $($script:RefreshMatchWaitMinutes) minutes ($(@($Entries).Count) entries read, window $window)."
+        return $null
+    }
+    $match.WaitingPolls = [int]$match.WaitingPolls + 1
+    if ($match.WaitingPolls -eq 1 -or $match.WaitingPolls % 5 -eq 0) {
+        Write-RefreshLog "$label`: refresh history readable, but this run's entry is not listed yet ($($match.WaitingPolls) read(s), window $window); waiting."
+    }
+    return $null
+}
+
 function Start-RefreshDataflows {
     param([object[]]$Items)
 
     foreach ($item in $Items) {
+        $label = "Dataflow '$($item.name)' in '$($item.workspaceName)'"
         try {
-            # Recorded before the request: the poll only accepts a transaction that
-            # started at or after this moment, never a previous run's result.
+            $uri = "$script:PowerBiApi/groups/$($item.workspaceId)/dataflows/$($item.id)"
+            $snapshot = Read-RefreshKnownIds -Uri "$uri/transactions" -IdProperty "id" -Label "dataflow '$($item.name)'"
+            if ($null -ne $snapshot -and @($snapshot.Entries | Where-Object { -not (ConvertTo-DataflowOutcome ([string]$_.status)) }).Count -gt 0) {
+                Write-RefreshLog "$label`: another refresh of this dataflow was already in progress before this run's request; it is not taken as this run's refresh."
+            }
+            # Recorded before the request: the fallback window when the response
+            # carries no service time.
             $item.triggeredAt = (Get-Date).ToUniversalTime().ToString("o")
-            Invoke-PowerBiRequest -Method POST -Uri "$script:PowerBiApi/groups/$($item.workspaceId)/dataflows/$($item.id)/refreshes" -Body '{"notifyOption":"NoNotification"}' | Out-Null
+            $response = Invoke-PowerBiWebRequest -Method POST -Uri "$uri/refreshes" -Body '{"notifyOption":"NoNotification"}'
+            New-RefreshMatchState -Item $item -Snapshot $snapshot -ServerTime (ConvertTo-RefreshServerTime (Get-RefreshResponseHeader $response "Date"))
             $item.status = "Running"
-            Write-RefreshLog "Dataflow '$($item.name)' in '$($item.workspaceName)': running."
+            Write-RefreshLog "$label`: running."
         } catch {
             $item.status = "Failed"
             $item.error = Get-RefreshShortError $_
-            Write-RefreshLog "Dataflow '$($item.name)' in '$($item.workspaceName)': FAILED - $($item.error)"
+            Write-RefreshLog "$label`: FAILED - $($item.error)"
         }
     }
 }
 
 function Register-RefreshUnreadable {
     # An unreadable status is not a refresh result. Count it, and only past the
-    # budget report Unknown, never Failed, because no failure was observed.
-    param([object]$Item, [string]$Kind, [string]$Reason)
+    # budget report Unknown, never Failed, because no failure was observed. The
+    # diagnostic (HTTP status, service error code and request ID, token expiry) is
+    # logged on the first failure of a streak and when the item becomes Unknown.
+    param([object]$Item, [string]$Kind, [string]$Reason, [string]$Diagnostic = "")
 
     $Item.unreadableCount = [int]$Item.unreadableCount + 1
+    $label = "$Kind '$($Item.name)' in '$($Item.workspaceName)'"
     if ($Item.unreadableCount -eq 1) {
-        Write-RefreshLog "$Kind '$($Item.name)' in '$($Item.workspaceName)': status could not be read ($Reason); retrying."
+        Write-RefreshLog "$label`: status could not be read ($Reason); retrying."
+        if ($Diagnostic) { Write-RefreshLog "$label`: status read failure details: $Diagnostic." }
     } elseif ($Item.unreadableCount % 5 -eq 0) {
-        Write-RefreshLog "$Kind '$($Item.name)' in '$($Item.workspaceName)': status still unreadable after $($Item.unreadableCount) attempt(s)."
+        Write-RefreshLog "$label`: status still unreadable after $($Item.unreadableCount) attempt(s)."
     }
     if ($Item.unreadableCount -ge $script:RefreshUnreadableLimit) {
         $Item.status = "Unknown"
         $Item.error = "Status unreadable after $($Item.unreadableCount) consecutive attempts; last error: $Reason The refresh may still have completed - check its refresh history in the Power BI service."
-        Write-RefreshLog "$Kind '$($Item.name)' in '$($Item.workspaceName)': UNKNOWN - status unreadable after $($Item.unreadableCount) attempt(s); not treated as a refresh failure."
+        if ($Diagnostic) { Write-RefreshLog "$label`: last status read failure details: $Diagnostic." }
+        Write-RefreshLog "$label`: UNKNOWN - status unreadable after $($Item.unreadableCount) attempt(s); not treated as a refresh failure."
     }
 }
 
@@ -667,6 +940,13 @@ function Wait-RefreshDataflows {
     while (@($Items | Where-Object { -not (Test-TerminalDataflowStatus $_.status) }).Count -gt 0) {
         if ($Stopwatch.Elapsed.TotalHours -gt $script:RefreshBudgetHours) {
             foreach ($item in @($Items | Where-Object { -not (Test-TerminalDataflowStatus $_.status) })) {
+                $match = $script:RefreshMatchState["$($item.workspaceId)/$($item.id)"]
+                if ($null -ne $match -and -not $match.MatchedId) {
+                    Set-RefreshUnmatched -Item $item -Label "Dataflow '$($item.name)' in '$($item.workspaceName)'" `
+                        -Message "This run's refresh was not identified in the refresh history before the $($script:RefreshBudgetHours)-hour limit. It may still run - check the refresh history in the Power BI service." `
+                        -LogText "not identified before the $($script:RefreshBudgetHours)-hour limit."
+                    continue
+                }
                 $item.status = "Failed"
                 $item.error = "Timed out after $($script:RefreshBudgetHours) hours."
                 Write-RefreshLog "Dataflow '$($item.name)' in '$($item.workspaceName)': FAILED - $($item.error)"
@@ -679,7 +959,7 @@ function Wait-RefreshDataflows {
             try {
                 $transactions = Invoke-PowerBiRequest -Method GET -Uri "$script:PowerBiApi/groups/$($item.workspaceId)/dataflows/$($item.id)/transactions"
                 Clear-RefreshUnreadable $item "Dataflow"
-                $current = Select-RefreshCurrentEntry -Entries @($transactions.value) -TriggeredAt ([string]$item.triggeredAt)
+                $current = Resolve-RefreshRunEntry -Item $item -Kind "Dataflow" -Entries @($transactions.value) -IdProperty "id"
                 if ($null -eq $current) { continue }
                 $status = [string]$current.status
                 $outcome = ConvertTo-DataflowOutcome $status
@@ -696,7 +976,8 @@ function Wait-RefreshDataflows {
             } catch {
                 # As in the skill, a rejected sign-in during polling is counted as
                 # unreadable too: the refresh itself may well finish.
-                Register-RefreshUnreadable $item "Dataflow" (Get-RefreshShortError $_)
+                $diagnostic = Get-RefreshFailureDiagnostic $_
+                Register-RefreshUnreadable $item "Dataflow" (Get-RefreshRequestError $_) $diagnostic
             }
         }
         Publish-RefreshStatus -DataflowStatus (Get-RefreshDataflowPhaseText $Items) -DatasetStatus "Pending" -Dataflows $Items -Models $Models
@@ -731,11 +1012,15 @@ function Start-RefreshModels {
                 $waitingLogged.Remove($key)
                 Write-RefreshLog "Semantic model '$($item.name)' in '$($item.workspaceName)': the other refresh has finished; starting this run's refresh."
             }
+            # Identifiers already in the history: if the service accepts without a status
+            # location, this run's history row is the one new identifier.
+            $snapshot = Read-RefreshKnownIds -Uri "$script:PowerBiApi/groups/$($item.workspaceId)/datasets/$($item.id)/refreshes?`$top=10" -IdProperty "requestId" -Label "semantic model '$($item.name)'"
             $attemptAt = (Get-Date).ToUniversalTime().ToString("o")
             try {
                 $item.triggeredAt = $attemptAt
                 $response = Invoke-PowerBiWebRequest -Method POST -Uri "$script:PowerBiApi/groups/$($item.workspaceId)/datasets/$($item.id)/refreshes" -Body '{"type":"Full","commitMode":"transactional"}'
-                $location = [string]$response.Headers["Location"]
+                $location = Get-RefreshResponseHeader $response "Location"
+                New-RefreshMatchState -Item $item -Snapshot $snapshot -ServerTime (ConvertTo-RefreshServerTime (Get-RefreshResponseHeader $response "Date"))
                 $item.status = "Running"
                 if ([string]::IsNullOrWhiteSpace($location)) {
                     $item.requestId = ""
@@ -775,15 +1060,42 @@ function Start-RefreshModels {
     }
 }
 
+function Find-RefreshHistoryRequest {
+    # The model's refresh history row with exactly this run's request ID, or $null
+    # when the history cannot be read or does not list it. Never matched by time.
+    param([object]$Item)
+
+    try {
+        $history = Invoke-PowerBiRequest -Method GET -Uri "$script:PowerBiApi/groups/$($Item.workspaceId)/datasets/$($Item.id)/refreshes?`$top=10"
+    } catch {
+        return $null
+    }
+    return @(@($history.value) | Where-Object { $null -ne $_ -and [string]$_.requestId -ieq [string]$Item.requestId }) | Select-Object -First 1
+}
+
 function Update-RefreshModelStatus {
     param([object]$Item)
 
     if ([string]::IsNullOrWhiteSpace([string]$Item.requestId)) {
         $history = Invoke-PowerBiRequest -Method GET -Uri "$script:PowerBiApi/groups/$($Item.workspaceId)/datasets/$($Item.id)/refreshes?`$top=10"
-        $state = Select-RefreshCurrentEntry -Entries @($history.value) -TriggeredAt ([string]$Item.triggeredAt)
+        $state = Resolve-RefreshRunEntry -Item $Item -Kind "Semantic model" -Entries @($history.value) -IdProperty "requestId"
         if ($null -eq $state) { return }
     } else {
-        $state = Invoke-PowerBiRequest -Method GET -Uri "$script:PowerBiApi/groups/$($Item.workspaceId)/datasets/$($Item.id)/refreshes/$($Item.requestId)"
+        try {
+            $state = Invoke-PowerBiRequest -Method GET -Uri "$script:PowerBiApi/groups/$($Item.workspaceId)/datasets/$($Item.id)/refreshes/$($Item.requestId)"
+        } catch {
+            if (Test-RefreshAuthorizationError $_) { throw }
+            # The status of this exact request could not be read. The refresh history
+            # may still list it under the same request ID; anything else is not this run's.
+            $readError = $_
+            $state = Find-RefreshHistoryRequest -Item $Item
+            if ($null -eq $state) { throw $readError }
+            $match = $script:RefreshMatchState["$($Item.workspaceId)/$($Item.id)"]
+            if ($null -eq $match -or -not $match.HistoryFallbackLogged) {
+                Write-RefreshLog "Semantic model '$($Item.name)' in '$($Item.workspaceName)': status read from the refresh history by its exact request ID ($(Get-RefreshShortError $readError) on the status read)."
+                if ($null -ne $match) { $match.HistoryFallbackLogged = $true }
+            }
+        }
     }
 
     # A refresh still running has no end time; the column then shows a dash.
@@ -818,12 +1130,11 @@ function Wait-RefreshModels {
                 Update-RefreshModelStatus -Item $item
                 Clear-RefreshUnreadable $item "Semantic model"
             } catch {
-                Register-RefreshUnreadable $item "Semantic model" (Get-RefreshShortError $_)
+                $diagnostic = Get-RefreshFailureDiagnostic $_
+                Register-RefreshUnreadable $item "Semantic model" (Get-RefreshRequestError $_) $diagnostic
             }
         }
-        $succeeded = @($Items | Where-Object { $_.status -eq "Succeeded" }).Count
-        $failed = @($Items | Where-Object { $_.status -in @("Failed", "Unknown") }).Count
-        Publish-RefreshStatus -DataflowStatus (Get-RefreshFinalDataflowStatus $Dataflows) -DatasetStatus "Running ($succeeded/$(@($Items).Count); $failed failed)" -Dataflows $Dataflows -Models $Items
+        Publish-RefreshStatus -DataflowStatus (Get-RefreshFinalDataflowStatus $Dataflows) -DatasetStatus (Get-RefreshProgressText $Items) -Dataflows $Dataflows -Models $Items
     }
 }
 
@@ -1171,6 +1482,7 @@ function Invoke-RefreshRun {
     $script:RefreshStatusFile = if ([string]::IsNullOrWhiteSpace($StatusFile)) { $null } else { $StatusFile }
     $script:RefreshLogFile = $null
     $script:RefreshWorkspaceNames = @{}
+    $script:RefreshMatchState = @{}
     $startedAt = Get-Date
     $lockPaths = @()
     $runFolder = $null
@@ -1235,6 +1547,7 @@ function Invoke-RefreshRun {
     $models = @($resolved.Models)
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $refreshFailed = $false
+    $unexpectedError = $false
     $refreshErrors = New-Object System.Collections.Generic.List[string]
     $emailResult = [pscustomobject]@{ Status = if ($notificationRecipients.Count -gt 0) { "Pending" } else { "Skipped" }; Warning = "" }
     $summary = $null
@@ -1298,6 +1611,7 @@ function Invoke-RefreshRun {
         }
     } catch {
         $refreshFailed = $true
+        $unexpectedError = $true
         $unexpected = Get-RefreshShortError $_
         $refreshErrors.Add($unexpected)
         Write-RefreshLog "ERROR: $unexpected"
@@ -1320,7 +1634,10 @@ function Invoke-RefreshRun {
             $emailResult = [pscustomobject]@{ Status = "Failed"; Warning = "Refresh finished, but the notification could not be prepared: $(Get-RefreshShortError $_)" }
             Write-RefreshLog "WARNING: $($emailResult.Warning)"
         }
-        if ($refreshFailed) {
+        $runResult = Get-RefreshRunResult -Dataflows $dataflows -Models $models -RefreshFailed $refreshFailed -UnexpectedError $unexpectedError
+        if ($runResult -eq "Unverified") {
+            Write-RefreshLog "WARNING: Finished, but $($refreshErrors.Count) result(s) could not be verified; no refresh failure was reported."
+        } elseif ($refreshFailed) {
             Write-RefreshLog "COMPLETED WITH ERRORS: $($refreshErrors.Count) refresh error(s)."
         } else {
             Write-RefreshLog "SUCCESS: All refreshes completed ($($dataflows.Count) dataflow(s) + $($models.Count) semantic model(s))."
@@ -1330,7 +1647,7 @@ function Invoke-RefreshRun {
             Workspace = [string]$resolved.Workspace
             Report = [string]$resolved.Report
             SemanticModel = (@($models | ForEach-Object { $_.name }) -join "; ")
-            Result = if ($refreshFailed) { "Failed" } else { "Succeeded" }
+            Result = $runResult
             StartedAt = $startedAt.ToString("o")
             EndedAt = $endedAt.ToString("o")
             DurationSeconds = [math]::Round(($endedAt - $startedAt).TotalSeconds, 1)

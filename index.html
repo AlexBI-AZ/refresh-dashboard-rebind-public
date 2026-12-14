@@ -211,6 +211,8 @@
   .status-badge.done::before { background: var(--ok); }
   .status-badge.failed { background: var(--err-soft); border-color: var(--err-line); color: var(--err); }
   .status-badge.failed::before { background: var(--err); }
+  .status-badge.unverified { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+  .status-badge.unverified::before { background: var(--warn); }
 
   .btn-help {
     width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line);
@@ -460,6 +462,7 @@
   }
   .progress-step:has(.dot.active) { color: var(--accent-strong); }
   .progress-step:has(.dot.done) { color: var(--ink); }
+  .progress-step:has(.dot.unverified) { color: var(--warn); }
   .progress-step:has(.dot.failed) { color: var(--err); }
 
   .dot {
@@ -474,6 +477,7 @@
     border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
   }
   .dot.failed { border-color: var(--err); background: var(--err); }
+  .dot.unverified { border-color: var(--warn); background: var(--warn); }
   .dot.failed::after {
     content: ''; position: absolute; left: 3px; right: 3px; top: 5px; height: 2px; background: #fff; border-radius: 1px;
   }
@@ -513,6 +517,7 @@
   .run-card-status { flex: none; color: var(--ink-2); }
   .run-card-status.done { color: var(--ok); }
   .run-card-status.failed { color: var(--err); }
+  .run-card-status.unverified { color: var(--warn); }
   .run-card-time { flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .run-card .dot { width: 10px; height: 10px; border-width: 2px; }
   .run-card .dot.done::after, .run-card .dot.failed::after { display: none; }
@@ -2560,9 +2565,12 @@ function renderSemanticModelStatus(details) {
     let cls = '';
     if (detail.status === 'Running') cls = 'active';
     else if (detail.status === 'Succeeded') cls = 'done';
-    else if (detail.status === 'Failed' || detail.status === 'Unknown') cls = 'failed';
+    else if (detail.status === 'Failed') cls = 'failed';
+    else if (detail.status === 'Unknown') cls = 'unverified';
     const errorText = detail.error ? ' - ' + detail.error : '';
-    const label = (detail.name || detail.id || 'Semantic model') + ' - ' + (detail.workspaceName || detail.workspaceId || '') + ': ' + (detail.status || 'Pending') + errorText;
+    // Unknown means the runner could not confirm the outcome, not that the service reported a failure.
+    const statusText = detail.status === 'Unknown' ? 'Status unverified' : (detail.status || 'Pending');
+    const label = (detail.name || detail.id || 'Semantic model') + ' - ' + (detail.workspaceName || detail.workspaceId || '') + ': ' + statusText + errorText;
     return '<div class="item-status-row"><span class="dot ' + cls + '"></span><span>' + escHtml(label) + '</span></div>';
   }).join('');
 }
@@ -3116,6 +3124,9 @@ function renderRefreshRunList(runs) {
     if (run.status.running) {
       word = run.status.result === 'Starting' ? 'Starting' : 'Running';
       wordClass = 'running';
+    } else if (run.status.result === 'Unverified') {
+      word = 'Status unverified';
+      wordClass = 'unverified';
     } else if (run.status.result === 'Failed' || run.status.error) {
       word = 'Failed';
     } else if (run.status.result === 'Succeeded' || (run.status.dataflowStatus === 'Success' && run.status.datasetStatus === 'Completed')) {
@@ -3283,6 +3294,10 @@ async function pollStatus() {
     if (state.running) {
       workerSeenRunning = true;
       setStatus('Running', 'running');
+    } else if (state.result === 'Unverified') {
+      // The runner could not confirm the outcome; no failure was reported by the service.
+      setStatus('Status unverified', 'unverified');
+      selectedRunDone = true;
     } else if (state.result === 'Failed' || state.error) {
       setStatus('Failed', 'failed');
       selectedRunDone = true;
@@ -5131,9 +5146,11 @@ function updateDot(id, status) {
 function dotClassFor(status) {
   // The progress dots and the run cards' dots: '' leaves a dot as it is (pending).
   const done = ['Success','Succeeded','Completed'];
-  const fail = ['Failure','Failed','Cancelled','Disabled','Unknown'];
+  const fail = ['Failure','Failed','Cancelled','Disabled'];
+  const unverified = ['Unverified','Unknown'];
   if (done.includes(status)) return 'done';
   if (fail.includes(status)) return 'failed';
+  if (unverified.includes(status)) return 'unverified';
   if (status && (status.indexOf('Running') === 0 || status.indexOf('InProgress') === 0)) return 'active';
   return '';
 }

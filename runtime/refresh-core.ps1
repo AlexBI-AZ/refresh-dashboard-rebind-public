@@ -112,6 +112,96 @@ function Select-RefreshCurrentEntry {
     )[0]
 }
 
+function Get-RefreshTokenExpiry {
+    # The UTC expiry (the "exp" claim) of an access token, or $null when it cannot be
+    # read. Used only to schedule renewal: the token is neither validated nor logged.
+    # A token that is not a readable JWT counts as of unknown age, so it is renewed
+    # early rather than trusted for a fixed time.
+    param([AllowNull()][string]$Token)
+
+    if ([string]::IsNullOrWhiteSpace($Token)) { return $null }
+    $parts = $Token.Split('.')
+    if ($parts.Count -lt 3) { return $null }
+    try {
+        $payload = $parts[1].Replace('-', '+').Replace('_', '/')
+        switch ($payload.Length % 4) {
+            1 { return $null }
+            2 { $payload += "==" }
+            3 { $payload += "=" }
+        }
+        $claims = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+        if ($null -eq $claims -or $null -eq $claims.PSObject.Properties["exp"]) { return $null }
+        return (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)).AddSeconds([double]$claims.exp)
+    } catch {
+        return $null
+    }
+}
+
+function Test-RefreshTokenNearExpiry {
+    # True when the token's own expiry is known and falls within -Margin from now.
+    # A token whose expiry cannot be read is not judged here.
+    param([AllowNull()][string]$Token, [TimeSpan]$Margin = [TimeSpan]::FromMinutes(10))
+
+    $expires = Get-RefreshTokenExpiry $Token
+    return ($null -ne $expires -and (Get-Date).ToUniversalTime() -ge ($expires - $Margin))
+}
+
+function ConvertTo-RefreshServerTime {
+    # The service's own clock from a response Date header (RFC 1123, whole seconds),
+    # as a UTC [datetime], or $null when the header is missing or unreadable. Matching
+    # against this time is immune to the local clock being off.
+    param([AllowNull()][object]$Value)
+
+    $text = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    $parsed = [datetime]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    if ([datetime]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { return $parsed }
+    return $null
+}
+
+function Select-RefreshNewEntry {
+    # Identifies this run's entry (dataflow transaction or model refresh history row)
+    # by elimination: its identifier was not in the snapshot read just before the
+    # refresh was submitted, and it started inside the accepted window. Time alone
+    # cannot tell this run's entry apart once the local clock is off by more than a
+    # few seconds, and an identifier alone cannot tell it apart from another caller's
+    # refresh started at the same time, so both are required.
+    #
+    # Returns Entry and Outcome:
+    #   "Matched"    exactly one new entry inside the window (Entry is set)
+    #   "Waiting"    no new entry inside the window yet
+    #   "Ambiguous"  two or more new entries inside the window; this run's cannot be told apart
+    # -KnownIds $null means the snapshot could not be read: every entry inside the
+    # window is then a candidate.
+    param(
+        [AllowNull()][object[]]$Entries,
+        [AllowNull()][string[]]$KnownIds,
+        [Parameter(Mandatory = $true)][datetime]$NotBefore,
+        [Parameter(Mandatory = $true)][datetime]$NotAfter,
+        [string]$IdProperty = "id"
+    )
+
+    $known = @{}
+    $haveSnapshot = $null -ne $KnownIds
+    foreach ($id in @($KnownIds)) { if (-not [string]::IsNullOrWhiteSpace($id)) { $known[$id.ToLowerInvariant()] = $true } }
+
+    $candidates = @(
+        foreach ($entry in @($Entries)) {
+            if ($null -eq $entry) { continue }
+            $id = [string]$entry.$IdProperty
+            if ([string]::IsNullOrWhiteSpace($id)) { continue }
+            if ($haveSnapshot -and $known.ContainsKey($id.ToLowerInvariant())) { continue }
+            $start = ConvertTo-RefreshUtcDate $entry.startTime
+            if ($null -eq $start -or $start -lt $NotBefore -or $start -gt $NotAfter) { continue }
+            $entry
+        }
+    )
+    if ($candidates.Count -eq 1) { return [pscustomobject]@{ Outcome = "Matched"; Entry = $candidates[0]; Count = 1 } }
+    if ($candidates.Count -gt 1) { return [pscustomobject]@{ Outcome = "Ambiguous"; Entry = $null; Count = $candidates.Count } }
+    return [pscustomobject]@{ Outcome = "Waiting"; Entry = $null; Count = 0 }
+}
+
 function ConvertTo-ModelOutcome {
     # Maps one semantic model refresh state from the service to a status and an
     # error text. Status is "" while the refresh is still running (the service
