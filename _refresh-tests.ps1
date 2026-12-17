@@ -411,7 +411,7 @@ $versionStart = $html.IndexOf('id="modalVersion"')
 $versionEnd = $html.IndexOf('id="modalHelp"')
 Assert ($versionStart -ge 0 -and $versionEnd -gt $versionStart) "The versions window is found before the help"
 $versionBlock = $html.Substring($versionStart, $versionEnd - $versionStart)
-$entryMatches = [regex]::Matches($versionBlock, '<span class="ver">v(\d+\.\d+\.\d+)</span><span class="date">([^<]*)</span>')
+$entryMatches = [regex]::Matches($versionBlock, '<span class="ver">v(\d+\.\d+\.\d+)</span><span class="date"(?: data-en="[^"]+")?>([^<]*)</span>')
 Assert ($entryMatches.Count -ge 1) "The changelog has entries"
 Assert ($entryMatches.Count -eq ([regex]::Matches($versionBlock, '<span class="ver">')).Count) "Every changelog version has a date span right after it"
 Assert ([version]$entryMatches[0].Groups[1].Value -eq $pillVersion) "The newest changelog entry matches the pill"
@@ -429,13 +429,18 @@ Assert ($html -notmatch 'class="sidebar-foot">\s*<span') "The sidebar footer sho
 $helpStart = $versionEnd
 $helpEnd = $html.IndexOf('<!-- New Profile Modal -->')
 Assert ($helpEnd -gt $helpStart) "The help block is found"
-$helpBlock = $html.Substring($helpStart, $helpEnd - $helpStart).Replace('&lt;', '<').Replace('&gt;', '>').Replace('&amp;', '&')
+$helpMarkup = $html.Substring($helpStart, $helpEnd - $helpStart)
+$translatedMarkup = foreach ($attribute in [regex]::Matches($helpMarkup, '\bdata-(?:en|ru)-html="([^"]*)"')) {
+    [System.Net.WebUtility]::HtmlDecode($attribute.Groups[1].Value)
+}
+$helpBlock = @($helpMarkup; $translatedMarkup) -join "`n"
 $sourceSet = $html.Remove($versionStart, $helpEnd - $versionStart)
 foreach ($sourceFile in @("server.ps1", "setup.ps1", "refresh-email.ps1")) { $sourceSet += [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot $sourceFile), [System.Text.Encoding]::UTF8) }
 foreach ($sourceFile in @(Get-ChildItem (Join-Path $PSScriptRoot "runtime") -Filter *.ps1) + @(Get-ChildItem (Join-Path $PSScriptRoot "validation") -Filter *.ps1)) { $sourceSet += [System.IO.File]::ReadAllText($sourceFile.FullName, [System.Text.Encoding]::UTF8) }
 $checkedPaths = 0
-foreach ($codeMatch in [regex]::Matches($helpBlock, '<code>([^<]*(?:<[a-z]+>[^<]*)*)</code>')) {
-    $token = ($codeMatch.Groups[1].Value.Trim() -split ' ')[0]
+foreach ($codeMatch in [regex]::Matches($helpBlock, '<code>([^<]*)</code>')) {
+    $codeText = [System.Net.WebUtility]::HtmlDecode($codeMatch.Groups[1].Value)
+    $token = ($codeText.Trim() -split ' ')[0]
     if ($token -match '^(http|\.)') { continue }
     if ($token -notmatch '[\\/]' -and $token -notmatch '\.(ps1|bat|json|log|html|md)$') { continue }
     $relative = ($token -replace '^%[A-Z_]+%\\', '').Replace('/', '\').TrimEnd('\')

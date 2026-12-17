@@ -126,10 +126,10 @@ async function main() {
   assert.match(oldCard, /aria-pressed="true"/, 'the remembered run is selected');
   assert.match(newCard, /aria-pressed="false"/);
   assert.ok(newCard.includes('&lt;img src=x&gt;') && !newCard.includes('<img'), 'the run name is shown as text');
-  assert.match(oldCard, /<span class="dot" title="Dataflow \(skipped\)"><\/span><span class="dot done" title="Semantic models">/, 'a model-only run keeps the dataflow dot neutral');
-  assert.match(newCard, /<span class="dot active" title="Dataflows">/);
-  assert.match(oldCard, /class="run-card-status done">Done</);
-  assert.match(newCard, /class="run-card-status running">Running</);
+  assert.match(oldCard, /<span class="dot"[^>]* title="Dataflow \(skipped\)"><\/span><span class="dot done"[^>]* title="Semantic models">/, 'a model-only run keeps the dataflow dot neutral');
+  assert.match(newCard, /<span class="dot active"[^>]* title="Dataflows">/);
+  assert.match(oldCard, /class="run-card-status done">(?:<span[^>]*>)?Done</);
+  assert.match(newCard, /class="run-card-status running">(?:<span[^>]*>)?Running</);
   assert.ok(oldCard.includes('Finance Dashboard - Contoso DEV'), 'the card shows which models run');
   assert.deepEqual(logLines().map(line => line.includes('old line')), [true], 'the remembered run is shown');
   assert.equal(element('statusBadge').textContent, 'Done');
@@ -275,8 +275,8 @@ async function main() {
     status: listStatus({ result: 'Unverified', datasetStatus: 'Unverified', error: unverifiedError }) });
   await run('pollRefreshRuns()');
   const unverifiedCard = cards().find(card => card.includes("selectRefreshRun('" + RUN_UNVERIFIED + "')"));
-  assert.match(unverifiedCard, /class="run-card-status unverified">Status unverified</);
-  assert.match(unverifiedCard, /class="dot unverified" title="Semantic models"/);
+  assert.match(unverifiedCard, /class="run-card-status unverified">(?:<span[^>]*>)?Status unverified</);
+  assert.match(unverifiedCard, /class="dot unverified"[^>]* title="Semantic models"/);
   statuses[RUN_UNVERIFIED] = { body: fullStatus([], { result: 'Unverified', datasetStatus: 'Unverified', error: unverifiedError,
     semanticModelDetails: [{ id: MY, workspaceId: WS, name: 'Finance Dashboard', workspaceName: 'Contoso DEV', status: 'Unknown', error: 'Status unreadable' }] }) };
   await run("selectRefreshRun('" + RUN_UNVERIFIED + "')");

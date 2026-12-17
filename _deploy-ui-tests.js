@@ -93,6 +93,8 @@ async function main() {
   element('deployWorkspaceId').value = T;
   element('deployItemModel').checked = true;
   element('deployItemReport').checked = true;
+  element('deploySnapshot').checked = true;  // checked in the markup
+  assert.match(html, /id="deploySnapshot" checked>/, 'the copy is on by default');
   run('deployEnv = { available: true }');
 
   // 1. Hostile names render as text; handlers carry only a row number.
@@ -146,6 +148,10 @@ async function main() {
   assert.equal(calls.length, before, 'declined: no run request');
   assert.match(confirms.at(-1), /BI DEV/);
   assert.match(confirms.at(-1), /UPDATE the existing item/);
+  assert.match(confirms.at(-1), /A copy of the items it updates is saved on this computer first/, 'the confirmation says a copy is saved');
+  element('deploySnapshot').checked = false;
+  await run('runDeploy(false)');
+  assert.match(confirms.at(-1), /NO copy of the items it updates is saved/, 'the confirmation warns when the copy is off');
 
   confirmAnswer = true;
   replies['POST /api/deploy/run'] = reply(200, { ok: true, operationId: 'op-1' });
@@ -153,7 +159,8 @@ async function main() {
   replies['GET /api/deploy/status'] = () => ({ ok: true, status: 200, json: async () => statusState });
   await run('runDeploy(false)');
   const runCall = calls.filter(c => c.path === '/api/deploy/run').at(-1);
-  assert.deepEqual(runCall.body, { planId: 'plan-2', checkOnly: false });
+  assert.deepEqual(runCall.body, { planId: 'plan-2', checkOnly: false, snapshot: false }, 'the request says the copy is off');
+  assert.equal(element('deploySnapshot').checked, true, 'turning the copy off applies to one run only');
   assert.equal(element('btnDeployRun').disabled, true, 'a used plan cannot be deployed twice');
   await run('pollDeployStatus()');
   assert.equal(element('logsDeploy').children.length, 0, 'another operation is not shown');
@@ -161,6 +168,7 @@ async function main() {
   statusState = {
     operationId: 'op-1', kind: 'deploy', running: false, phase: 'done', target: { id: T, name: 'BI DEV' },
     staging: { totalReplacements: 4, filesChanged: 2 },
+    snapshot: { path: '', items: [], skipped: true, reason: 'turned off' },
     published: [{ type: 'SemanticModel', name: HOSTILE, id: 'model-guid' }],
     logs: [{ time: '10:00:01', text: '<img src=x>' }, { time: '10:00:02', text: '=== DEPLOYED ===' }]
   };
@@ -173,6 +181,18 @@ async function main() {
   assert.ok(!element('deploySummaryDetails').innerHTML.includes('<img'), 'published names are escaped');
   assert.match(element('deploySummaryDetails').innerHTML, /4 ID replacement/);
   assert.equal(element('statusBadge').textContent, 'Deployed');
+  assert.match(element('deploySummaryDetails').innerHTML, /No copy of the replaced items was saved/, 'a run without a copy says so');
+  assert.equal(element('btnDeployCopySnapshot').hidden, true);
+
+  // 5b. A run that saved a copy shows where; a failed copy marks its own step.
+  statusState = { ...statusState, snapshot: { path: 'C:\\Users\\me\\deploy-snapshots\\20261214-<b>', items: [{ type: 'SemanticModel', name: 'Sales', files: 3 }], skipped: false, reason: '' } };
+  run('showDeploySummary(' + JSON.stringify(statusState) + ')');
+  assert.match(element('deploySummaryDetails').innerHTML, /as they were before this run are saved in/);
+  assert.ok(!element('deploySummaryDetails').innerHTML.includes('<b>'), 'the copy path is escaped');
+  assert.equal(element('btnDeployCopySnapshot').hidden, false, 'the copy path can be copied');
+  run("updateDeployDots('snapshot')");
+  assert.equal(element('dotDeploySnapshot').className, 'dot active');
+  assert.equal(element('dotDeployCopy').className, 'dot done');
 
   // 6. Check passes through without a confirmation and keeps the plan usable.
   replies['POST /api/deploy/prepare'] = reply(200, { ok: true, planId: 'plan-3', plan: plan({ blockers: [] }) });
@@ -408,6 +428,78 @@ async function main() {
   assert.match(html, /#promotionDataflowNotice\s*\{[^}]*background: var\(--warn-soft\)/);
   assert.match(html, /id="selectPublishWorkflow"[^>]*>Publish with rebind</);
   assert.match(html, /id="selectPromotionWorkflow"[^>]*>Deploy</);
+
+  // Download PBIP: the third workflow, its pickers, the request, polling and the result.
+  const R1 = '00000000-0000-0000-0000-000000000b01';
+  const M1 = '00000000-0000-0000-0000-000000000c01';
+  assert.match(html, /id="selectDownloadWorkflow"[^>]*>Download PBIP</);
+  run("setDeployWorkflow('download')");
+  assert.equal(element('formDownload').style.display, '', 'the download form is shown');
+  assert.equal(element('formDeploy').style.display, 'none', 'the publish form is hidden');
+  assert.equal(element('formPromotion').style.display, 'none', 'the promotion form is hidden');
+  assert.equal(element('promotionDataflowNotice').hidden, true, 'the promotion notice is hidden');
+  assert.equal(element('pageTitle').textContent, 'Download PBIP');
+  assert.equal(element('btnDownloadRun').disabled, true, 'nothing chosen: Download disabled');
+
+  replies['GET /api/catalog/items'] = reply(200, { ok: true, reports: [{ id: R1, name: HOSTILE, datasetId: M1, datasetWorkspaceId: W1 }], semanticModels: [{ id: M1, name: 'Sales model', isRefreshable: true }], dataflows: [] });
+  run(`pickDownloadWorkspace({ id: '${W1}', name: 'BI DEV' })`);
+  const sourceItems = await run('downloadItemPickerItems()');
+  assert.deepEqual(sourceItems.map(i => i.group), ['Reports', 'Semantic models'], 'reports and models are offered');
+  assert.equal(sourceItems[0].value.type, 'Report');
+  assert.equal(sourceItems[1].value.type, 'SemanticModel');
+  run(`pickDownloadItem(${JSON.stringify(sourceItems[0].value)})`);
+  assert.equal(element('btnDownloadRun').disabled, true, 'no folder yet: Download disabled');
+  element('downloadParent').value = 'C:\\Projects\\';
+  run('onDownloadInputChanged()');
+  assert.equal(element('btnDownloadRun').disabled, false, 'workspace, item and folder: Download enabled');
+  assert.match(element('downloadTargetNote').textContent, /^Saved to C:\\Projects\\___img src=x onerror=alert\(1\)_\./, 'the target folder name is shown as the server will make it');
+  assert.equal(JSON.parse(storage['download-form']).parent, 'C:\\Projects\\', 'the folder is remembered');
+
+  run(`pickDownloadWorkspace({ id: '${T}', name: 'Other' })`);
+  assert.equal(run('downloadSelection.item'), null, 'another workspace clears the chosen item');
+  assert.equal(element('btnDownloadRun').disabled, true);
+  run(`pickDownloadWorkspace({ id: '${W1}', name: 'BI DEV' })`);
+  run(`pickDownloadItem(${JSON.stringify(sourceItems[0].value)})`);
+
+  replies['POST /api/download/start'] = reply(409, { ok: false, error: 'A download is already running' });
+  await run('runDownload()');
+  assert.equal(element('downloadNote').textContent, 'A download is already running', 'a refusal is shown');
+  assert.equal(element('btnDownloadRun').disabled, false, 'a refusal leaves Download available');
+
+  replies['POST /api/download/start'] = reply(200, { ok: true, operationId: 'dl-1' });
+  replies['GET /api/download/status'] = reply(200, { operationId: 'dl-1', running: true, phase: 'downloading', logs: [{ time: '10:00:00', text: 'Download report ' + HOSTILE }] });
+  await run('runDownload()');
+  const startCall = calls.filter(c => c.path === '/api/download/start').at(-1);
+  assert.deepEqual(startCall.body, { workspaceId: W1, itemId: R1, itemType: 'Report', parentFolder: 'C:\\Projects\\' }, 'the request names the item and the folder');
+  await run('pollDownloadStatus()');
+  assert.equal(element('btnDownloadRun').disabled, true, 'running: Download disabled');
+  assert.equal(element('statusBadge').textContent, 'Downloading');
+  assert.ok(!element('logsDownload').children[0].innerHTML.includes('<img'), 'log lines are escaped');
+
+  replies['GET /api/download/status'] = reply(200, { operationId: 'dl-1', running: false, phase: 'done', logs: [], result: { path: 'C:\\Projects\\Sales <b>', files: 12, binding: 'byConnection', reportSaved: true, modelSaved: false, warning: 'The semantic model could not be downloaded <i>' } });
+  await run('pollDownloadStatus()');
+  assert.equal(element('downloadSummaryTitle').textContent, 'Downloaded');
+  assert.match(element('downloadSummaryMessage').innerHTML, /connects live/, 'a live-connected report is explained');
+  assert.ok(!element('downloadSummaryMessage').innerHTML.includes('<b>'), 'the path is escaped');
+  assert.ok(!element('downloadSummaryDetails').innerHTML.includes('<i>'), 'the warning is escaped');
+  assert.equal(element('btnDownloadCopyPath').hidden, false, 'the path can be copied');
+  assert.equal(element('statusBadge').textContent, 'Downloaded');
+  assert.equal(element('btnDownloadRun').disabled, false, 'finished: Download available again');
+
+  replies['GET /api/download/status'] = reply(200, { operationId: 'dl-1', running: false, phase: 'failed', error: 'The folder C:\\Projects\\Sales already exists and is not empty.', logs: [] });
+  await run('pollDownloadStatus()');
+  assert.equal(element('downloadSummaryTitle').textContent, 'Download failed');
+  assert.match(element('downloadSummaryMessage').innerHTML, /already exists/);
+  assert.equal(element('btnDownloadCopyPath').hidden, true);
+
+  replies['GET /api/pick-folder'] = reply(200, { path: 'D:\\Exports' });
+  await run('browseDownloadFolder()');
+  assert.equal(element('downloadParent').value, 'D:\\Exports', 'Browse fills the folder');
+  assert.match(calls.filter(c => c.path === '/api/pick-folder').at(-1).method, /GET/);
+
+  run("setDeployWorkflow('publish')");
+  assert.equal(element('formDownload').style.display, 'none', 'leaving Download hides its form');
+  assert.equal(element('formDeploy').style.display, '', 'the publish form comes back');
 
   console.log('Deploy UI tests OK');
 }

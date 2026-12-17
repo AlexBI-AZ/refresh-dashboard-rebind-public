@@ -47,17 +47,17 @@ async function run() {
   pendingFetch({ json: async () => ({ requestId: 'current', running: true, status: 'Unknown' }), ok: true });
   await runningPoll;
   assert.equal(activeIntervals.size, 1);
-  assert.match(element('partitionRefreshState').innerHTML, /Last checked:<\/strong> check-1/);
+  assert.match(element('partitionRefreshState').innerHTML.replace(/<\/?span\b[^>]*>/g, ''), /Last checked:<\/strong> check-1/);
 
   const unchangedPoll = vm.runInContext('pollPartitionRefreshStatus()', context);
   pendingFetch({ json: async () => ({ requestId: 'current', running: true, status: 'Unknown' }), ok: true });
   await unchangedPoll;
-  assert.match(element('partitionRefreshState').innerHTML, /Last checked:<\/strong> check-2/);
+  assert.match(element('partitionRefreshState').innerHTML.replace(/<\/?span\b[^>]*>/g, ''), /Last checked:<\/strong> check-2/);
 
   const failedPoll = vm.runInContext('pollPartitionRefreshStatus()', context);
   pendingFetch({ json: async () => ({ error: 'Service unavailable', state: { requestId: 'current', running: true, status: 'Unknown' } }), ok: false });
   await failedPoll;
-  assert.match(element('partitionRefreshState').innerHTML, /Last checked:<\/strong> check-2/);
+  assert.match(element('partitionRefreshState').innerHTML.replace(/<\/?span\b[^>]*>/g, ''), /Last checked:<\/strong> check-2/);
   assert.match(element('partitionRefreshState').innerHTML, /Status not verified/);
 
   vm.runInContext('newPartitionRefreshProfile()', context);
@@ -71,7 +71,7 @@ async function run() {
   await terminalPoll;
   assert.equal(activeIntervals.size, 0);
   assert.match(element('partitionRefreshState').innerHTML, /Failed/);
-  assert.match(element('partitionRefreshState').innerHTML, /Last checked:<\/strong> check-3/);
+  assert.match(element('partitionRefreshState').innerHTML.replace(/<\/?span\b[^>]*>/g, ''), /Last checked:<\/strong> check-3/);
 
   const unauthenticatedPoll = vm.runInContext('pollPartitionRefreshStatus()', context);
   pendingFetch({ json: async () => ({ authenticationRequired: true, error: 'Authenticate again', state: { requestId: 'current', running: true, status: 'Unknown' } }), ok: false });

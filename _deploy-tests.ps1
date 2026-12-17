@@ -385,15 +385,33 @@ def unpublish_all_orphan_items(*args, **kwargs):
         $statusFile = Join-Path $fake "deploy-status.json"
         $lockFile = Join-Path $fake "deploy.lock"
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) "PowerBIControlPanel-deploy"
-        function Invoke-TestRun([bool]$CheckOnly, [string]$OperationId, $Manifest = $refs.Manifest, [long]$ExpiresOn = 1900000000) {
+        # Fabric getDefinition for the snapshot: an in-memory fake that serves the target
+        # model's definition, or refuses when FAKE_SNAPSHOT_FAIL is set.
+        $snapshotRoot = Join-Path $fake "snapshots"
+        $script:snapshotRequests = New-Object System.Collections.ArrayList
+        $script:PbipSend = {
+            param([string]$Method, [string]$Uri, [string]$Token)
+            [void]$script:snapshotRequests.Add("$Method $Uri")
+            if ($env:FAKE_SNAPSHOT_FAIL) { return @{ Status = 403; Text = ""; Headers = @{}; Error = "InsufficientPrivileges" } }
+            if ($Token -ne "secret-token-123") { return @{ Status = 401; Text = ""; Headers = @{}; Error = "bad token" } }
+            $part = { param($path, $text) @{ path = $path; payload = [Convert]::ToBase64String($utf8.GetBytes($text)); payloadType = "InlineBase64" } }
+            $body = @{ definition = @{ parts = @(
+                (& $part ".platform" '{"metadata":{"type":"SemanticModel","displayName":"Sales"},"config":{"version":"2.0","logicalId":"00000000-0000-0000-0000-00000000f001"}}'),
+                (& $part "definition.pbism" '{"version":"4.0"}'),
+                (& $part "definition/model.tmdl" "model Model")
+            ) } }
+            return @{ Status = 200; Text = (ConvertTo-Json -InputObject $body -Depth 6 -Compress); Headers = @{}; Error = "" }
+        }
+        function Invoke-TestRun([bool]$CheckOnly, [string]$OperationId, $Manifest = $refs.Manifest, [long]$ExpiresOn = 1900000000, $Snapshot = $true) {
             if (Test-Path -LiteralPath $record) { Remove-Item -LiteralPath $record }
+            $script:snapshotRequests.Clear()
             $payloadPath = Join-Path $fake "$OperationId.payload.json"
             $payload = @{
                 PlanId = "p"; Root = $root; Target = @{ id = $T; name = "BI DEV" }; ItemTypes = @("SemanticModel", "Report")
-                Items = @($readyPlan.items | ForEach-Object { @{ type = $_.type; name = $_.name; folder = $_.folder; selected = $_.selected; action = $_.action } })
+                Items = @($readyPlan.items | ForEach-Object { @{ type = $_.type; name = $_.name; folder = $_.folder; selected = $_.selected; action = $_.action; existingId = $_.existingId } })
                 Manifest = @($Manifest | ForEach-Object { @{ path = $_.path; hash = $_.hash } })
                 Replacements = @($readyPlan.replacements | ForEach-Object { @{ kind = $_.kind; label = $_.label; from = $_.from; to = $_.to } })
-                PythonPath = $python; CheckOnly = $CheckOnly
+                PythonPath = $python; CheckOnly = $CheckOnly; Snapshot = $Snapshot; SnapshotRoot = $snapshotRoot
             }
             Write-RebindJsonAtomic -Path $payloadPath -Json (ConvertTo-Json -InputObject $payload -Depth 8 -Compress)
             $code = Invoke-DeployWorker -OperationId $OperationId -PayloadPath $payloadPath -StatusFile $statusFile -LockFile $lockFile -Token "secret-token-123" -TokenExpiresOn $ExpiresOn
@@ -409,6 +427,7 @@ def unpublish_all_orphan_items(*args, **kwargs):
         Assert ($check.Record.staged_has_old -eq $false -and $check.Record.staged_has_target -eq $true -and $check.Record.pbi_copied -eq $false) "fabric-cicd sees the replaced copy without .pbi"
         Assert ($check.Record.skip_parameterization -eq $true -and $check.Record.file_logging_disabled -eq $true) "no parameter.yml and no log file"
         Assert (-not $check.PayloadLeft -and -not (Test-Path -LiteralPath (Join-Path $tempRoot "check1"))) "payload and temporary copy are deleted"
+        Assert ($null -eq $check.State.snapshot -and $script:snapshotRequests.Count -eq 0) "a Check saves no copy"
 
         $deploy = Invoke-TestRun $false "deploy1"
         Assert ($deploy.State.phase -eq "done" -and $deploy.State.kind -eq "deploy") "Deploy finishes: $($deploy.State.error)"
@@ -417,6 +436,26 @@ def unpublish_all_orphan_items(*args, **kwargs):
         $statusText = [System.IO.File]::ReadAllText($statusFile)
         Assert ($statusText -notmatch "secret-token-123" -and $statusText -notmatch "eyJhbGci") "no token in the status or log"
         Assert (Test-SameHashes $sourceBefore (Get-FolderHashes $root)) "the project folder is still unchanged"
+        $copy = $deploy.State.snapshot
+        Assert ($copy -and -not $copy.skipped -and $copy.path -like "$snapshotRoot\*-deploy1") "Deploy saves a copy before publishing: $($deploy.State.error)"
+        Assert (@($copy.items).Count -eq 1 -and @($copy.items)[0].type -eq "SemanticModel") "only the item that is updated is copied (the report is new)"
+        Assert ($script:snapshotRequests[0] -like "POST */workspaces/$T/semanticModels/00000000-0000-0000-0000-000000000b01/getDefinition?format=TMDL") "the copy is read from the target item"
+        $savedManifest = Get-Content -LiteralPath (Join-Path $copy.path "snapshot.json") -Raw | ConvertFrom-Json
+        Assert ($savedManifest.target.id -eq $T -and $savedManifest.items[0].id -eq "00000000-0000-0000-0000-000000000b01" -and $savedManifest.items[0].files.Count -eq 3) "snapshot.json records the item and its file hashes"
+        Assert ((Get-Content -LiteralPath (Join-Path $copy.path "snapshot.json") -Raw) -notmatch "secret-token-123") "snapshot.json holds no token"
+        Assert ([System.IO.File]::Exists((Join-Path $copy.path "Sales.SemanticModel\definition\model.tmdl"))) "the copy is a PBIP item folder"
+        Assert (($deploy.State.logs | ForEach-Object { $_.text }) -contains "Copy saved to $($copy.path)") "the log names the copy folder"
+
+        $env:FAKE_SNAPSHOT_FAIL = "1"
+        $noCopy = Invoke-TestRun $false "deploy5"
+        Assert ($noCopy.State.phase -eq "failed" -and $noCopy.State.error -match "^Nothing was published, because a copy" -and $noCopy.State.error -match "Contributor") "a failed copy stops the deployment and says why"
+        Assert ($null -eq $noCopy.Record) "fabric-cicd is never started when the copy fails"
+        Assert (@(Get-ChildItem -LiteralPath $snapshotRoot -Directory | Where-Object Name -like "*-deploy5").Count -eq 0) "a failed copy leaves no folder"
+        $without = Invoke-TestRun $false "deploy6" -Snapshot $false
+        Remove-Item Env:\FAKE_SNAPSHOT_FAIL
+        Assert ($without.State.phase -eq "done" -and $without.Record.published -and $without.State.snapshot.skipped -and $without.State.snapshot.reason -eq "turned off") "with the copy turned off the run publishes"
+        Assert ($script:snapshotRequests.Count -eq 0) "with the copy turned off nothing is downloaded"
+        Assert (@(@($without.State.logs | ForEach-Object { $_.text }) -match "no copy of the published items is saved").Count -eq 1) "the log says no copy was saved"
 
         $env:FAKE_FABRIC_FAIL = "1"
         $failed = Invoke-TestRun $false "deploy2"
@@ -444,9 +483,35 @@ def unpublish_all_orphan_items(*args, **kwargs):
         $expired = Invoke-TestRun $false "deploy4" -ExpiresOn 1000000000
         Assert ($expired.State.phase -eq "failed" -and $expired.State.error -match "has expired" -and -not $expired.Record.published) "an expired token stops the run instead of looping"
 
+        $script:PbipSend = $null
         Remove-Item Env:\PYTHONPATH, Env:\FAKE_FABRIC_RECORD, Env:\POWERBI_DEPLOY_PYTHON -ErrorAction SilentlyContinue
         [System.IO.Directory]::Delete($fake, $true)
     }
+
+    # Snapshot retention: the newest 5 copies of each item are kept, per workspace.
+    $keepRoot = "$root-snapshots"
+    $writeCopy = {
+        param([string]$Name, [string]$Workspace, [string[]]$Ids, [string]$SavedAt)
+        $dir = Join-Path $keepRoot $Name
+        [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+        $manifest = [ordered]@{ savedAt = $SavedAt; target = @{ id = $Workspace }; items = @($Ids | ForEach-Object { @{ id = $_ } }) }
+        [System.IO.File]::WriteAllText((Join-Path $dir "snapshot.json"), (ConvertTo-Json -InputObject $manifest -Depth 5), $utf8)
+    }
+    $A = "00000000-0000-0000-0000-0000000000aa"; $B = "00000000-0000-0000-0000-0000000000bb"
+    # A rarely deployed item (B) shares only the oldest folder with A.
+    & $writeCopy "01" $T @($A, $B) "2026-12-01T00:00:01Z"
+    foreach ($n in 2..7) { & $writeCopy ("0$n") $T @($A) ("2026-12-0$($n)T00:00:00Z") }
+    & $writeCopy "other-ws" $W1 @($A) "2026-11-01T00:00:00Z"
+    [System.IO.Directory]::CreateDirectory((Join-Path $keepRoot "no-manifest")) | Out-Null
+    $removed = @(Remove-DeploySnapshots -Root $keepRoot -WorkspaceId $T -Keep 5)
+    Assert ($removed.Count -eq 1 -and $removed[0] -like "*\02") "only a folder whose every item has 5 newer copies is removed"
+    Assert ([System.IO.Directory]::Exists((Join-Path $keepRoot "01"))) "the only copy of a rarely deployed item is kept"
+    Assert ([System.IO.Directory]::Exists((Join-Path $keepRoot "other-ws")) -and [System.IO.Directory]::Exists((Join-Path $keepRoot "no-manifest"))) "other workspaces and unknown folders are left alone"
+    & $writeCopy "08" $T @($A, $B) "2026-12-08T00:00:00Z"
+    foreach ($n in 9..13) { & $writeCopy ("$n") $T @($B) ("2026-12-$($n)T00:00:00Z") }
+    $removed = @(Remove-DeploySnapshots -Root $keepRoot -WorkspaceId $T -Keep 5)
+    Assert (($removed | ForEach-Object { Split-Path $_ -Leaf }) -contains "01") "once both items have 5 newer copies the oldest folder goes"
+    [System.IO.Directory]::Delete($keepRoot, $true)
 
     Write-Host "Deploy tests OK ($script:checks checks)" -ForegroundColor Green
 } finally {

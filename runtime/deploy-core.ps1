@@ -19,6 +19,7 @@
 # Windows PowerShell 5.1. Keep this file ASCII-only.
 
 . (Join-Path $PSScriptRoot "rebind-core.ps1")
+. (Join-Path $PSScriptRoot "pbip-download.ps1")
 
 $script:DeployItemTypes = @("SemanticModel", "Report")
 $script:DeployFabricScope = "https://api.fabric.microsoft.com/.default"
@@ -27,6 +28,7 @@ $script:DeployFabricCicdVersion = "1.4.0"
 $script:DeployProfileLimits = @{ MaxProfiles = 200; MaxName = 200; MaxPath = 4096; MaxChoices = 500 }
 $script:DeployRunTimeoutMinutes = 45
 $script:DeployResultPrefix = "FABRIC_DEPLOY_RESULT "
+$script:DeploySnapshotKeep = 5
 
 # ============================================================
 # Small helpers
@@ -1072,6 +1074,7 @@ function Invoke-DeployWorker {
         target = $null
         items = @()
         staging = $null
+        snapshot = $null
         published = @()
         startedAt = (Get-Date).ToUniversalTime().ToString("o")
         finishedAt = ""
@@ -1096,6 +1099,29 @@ function Invoke-DeployWorker {
         if ([string]::IsNullOrWhiteSpace($Token)) { throw "No Fabric token was handed to the worker. Sign in and try again." }
         $stagingDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "PowerBIControlPanel-deploy", $OperationId)
         $state.staging = New-DeployStaging -Root ([string]$payload.Root) -Items @($payload.Items) -Manifest @($payload.Manifest) -Replacements @($payload.Replacements) -StagingDir $stagingDir -Writer $writer
+
+        if (-not $checkOnly) {
+            $toUpdate = @($payload.Items | Where-Object { $_.selected -and ([string]$_.action) -eq "update" })
+            if ($payload.Snapshot -eq $false) {
+                $state.snapshot = [ordered]@{ path = ""; items = @(); skipped = $true; reason = "turned off" }
+                Add-RebindLog $writer "WARNING: no copy of the published items is saved for this run (turned off)."
+            } elseif ($toUpdate.Count -eq 0) {
+                $state.snapshot = [ordered]@{ path = ""; items = @(); skipped = $true; reason = "nothing updated" }
+                Add-RebindLog $writer "No copy needed: every item is new in the target workspace."
+            } else {
+                $state.phase = "snapshot"
+                Save-RebindStatus $writer
+                try {
+                    $state.snapshot = Save-DeploySnapshot -Items $toUpdate -Target $payload.Target -OperationId $OperationId -PlanId ([string]$payload.PlanId) -Token $Token -Root ([string]$payload.SnapshotRoot) -Writer $writer
+                } catch {
+                    $state.error = "Nothing was published, because a copy of the published items could not be saved: $(Get-RebindSafeText $_.Exception.Message 700) To deploy without a copy, turn off 'Save a copy of the published items first' for this run."
+                    Add-RebindLog $writer "=== FAILED ==="
+                    Add-RebindLog $writer $state.error
+                    Set-RebindPhase $writer "failed"
+                    return 0
+                }
+            }
+        }
 
         $state.phase = if ($checkOnly) { "checking" } else { "publishing" }
         Save-RebindStatus $writer
@@ -1152,6 +1178,112 @@ function Invoke-DeployWorker {
         try { Save-RebindStatus $writer } catch { }
         $lock.Dispose()
     }
+}
+
+# ============================================================
+# Snapshot of the published items (worker side)
+# ============================================================
+function Get-DeploySnapshotRoot {
+    param([string]$Root)
+    if ($Root) { return $Root }
+    return [System.IO.Path]::Combine($env:LOCALAPPDATA, "PowerBIControlPanel", "deploy-snapshots")
+}
+
+function Save-DeploySnapshot {
+    # Downloads the published version of every item the run will update into
+    # <root>\<yyyyMMdd-HHmmss>-<operation>\, writes snapshot.json, makes the folder a PBIP
+    # project, then applies retention. Throws, leaving no folder, when any item cannot be
+    # saved. Returns the status record for the page.
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Items,
+        [Parameter(Mandatory = $true)][object]$Target,
+        [Parameter(Mandatory = $true)][string]$OperationId,
+        [string]$PlanId = "",
+        [Parameter(Mandatory = $true)][string]$Token,
+        [string]$Root = "",
+        [hashtable]$Writer = $null
+    )
+
+    $Root = Get-DeploySnapshotRoot $Root
+    $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
+    $folder = [System.IO.Path]::Combine($Root, "$stamp-$($OperationId.Substring(0, [Math]::Min(8, $OperationId.Length)))")
+    Add-RebindLog $Writer "Saving a copy of the $($Items.Count) published item(s) that will be updated."
+    [System.IO.Directory]::CreateDirectory($folder) | Out-Null
+    $saved = New-Object System.Collections.ArrayList
+    try {
+        foreach ($item in $Items) {
+            $type = [string]$item.type
+            $name = [string]$item.name
+            $id = ([string]$item.existingId).Trim()
+            if (-not (Test-DeployGuid $id)) { throw "$(Get-PbipItemLabel $type $name) has no ID in the target workspace. Prepare again." }
+            $itemFolder = (Get-PbipFolderName $name) + "." + $type
+            $result = Save-PbipItemDefinition -WorkspaceId ([string]$Target.id) -ItemId $id -Type $type -Destination ([System.IO.Path]::Combine($folder, $itemFolder)) -Token $Token -Name $name
+            [void]$saved.Add($result)
+            Add-RebindLog $Writer "  $(Get-PbipItemLabel $type $name): $($result.fileCount) files in $($result.seconds) s."
+        }
+        $report = @($saved | Where-Object type -eq "Report") | Select-Object -First 1
+        $model = @($saved | Where-Object type -eq "SemanticModel") | Select-Object -First 1
+        $binding = ConvertTo-PbipProject -Root $folder -ReportFolder $(if ($report) { $report.folder } else { "" }) -ModelFolder $(if ($model) { $model.folder } else { "" }) -ModelId $(if ($model) { $model.id } else { "" })
+        $manifest = [ordered]@{
+            savedAt = (Get-Date).ToUniversalTime().ToString("o")
+            operationId = $OperationId
+            planId = $PlanId
+            target = [ordered]@{ id = [string]$Target.id; name = [string]$Target.name }
+            reportBinding = $binding
+            items = @($saved | ForEach-Object {
+                [ordered]@{ type = $_.type; name = $_.name; id = $_.id; folder = $_.folder; fileCount = $_.fileCount; files = @($_.files | ForEach-Object { [ordered]@{ path = $_.path; sha256 = $_.sha256 } }) }
+            })
+        }
+        Write-RebindJsonAtomic -Path ([System.IO.Path]::Combine($folder, "snapshot.json")) -Value $manifest
+    } catch {
+        try { Remove-PbipFolder $folder } catch { }
+        throw
+    }
+    Add-RebindLog $Writer "Copy saved to $folder"
+    try {
+        $removed = @(Remove-DeploySnapshots -Root $Root -WorkspaceId ([string]$Target.id) -Keep $script:DeploySnapshotKeep)
+        if ($removed.Count -gt 0) { Add-RebindLog $Writer "Removed $($removed.Count) older copy folder(s); the newest $($script:DeploySnapshotKeep) copies of each item are kept." }
+    } catch {
+        Add-RebindLog $Writer "WARNING: older copies could not be cleaned up: $(Get-RebindSafeText $_.Exception.Message 300)"
+    }
+    return [ordered]@{
+        path = $folder; skipped = $false; reason = ""
+        items = @($saved | ForEach-Object { [ordered]@{ type = $_.type; name = $_.name; files = $_.fileCount } })
+    }
+}
+
+function Remove-DeploySnapshots {
+    # Retention: keeps the newest $Keep copies of each item (by its ID in the service).
+    # A folder is deleted only when every item in it has at least $Keep newer copies.
+    # Only folders of the given workspace with a readable snapshot.json are considered.
+    # Returns the deleted folder paths.
+    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$WorkspaceId, [int]$Keep = 5)
+
+    if (-not [System.IO.Directory]::Exists($Root)) { return @() }
+    $entries = New-Object System.Collections.ArrayList
+    foreach ($directory in [System.IO.Directory]::GetDirectories($Root)) {
+        $manifestPath = [System.IO.Path]::Combine($directory, "snapshot.json")
+        if (-not [System.IO.File]::Exists($manifestPath)) { continue }
+        try { $manifest = ConvertFrom-Json -InputObject (Read-RebindSharedText -Path $manifestPath) -ErrorAction Stop } catch { continue }
+        if ([string]$manifest.target.id -ne $WorkspaceId) { continue }
+        $ids = @($manifest.items | ForEach-Object { ([string]$_.id).ToLowerInvariant() } | Where-Object { $_ })
+        if ($ids.Count -eq 0) { continue }
+        [void]$entries.Add([pscustomobject]@{ Path = $directory; SavedAt = [string]$manifest.savedAt; Ids = $ids })
+    }
+    $ordered = @($entries | Sort-Object -Property @{ Expression = "SavedAt"; Descending = $true }, @{ Expression = "Path"; Descending = $true })
+    $seen = @{}
+    $removable = New-Object System.Collections.ArrayList
+    foreach ($entry in $ordered) {
+        $allOld = $true
+        foreach ($id in $entry.Ids) {
+            $count = if ($seen.ContainsKey($id)) { $seen[$id] } else { 0 }
+            if ($count -lt $Keep) { $allOld = $false }
+            $seen[$id] = $count + 1
+        }
+        if ($allOld) { [void]$removable.Add($entry.Path) }
+    }
+    foreach ($path in $removable) { Remove-PbipFolder $path }
+    return @($removable)
 }
 
 # ============================================================
@@ -1215,6 +1347,7 @@ function Start-DeployOperation {
         [Parameter(Mandatory = $true)][string]$Token,
         [Parameter(Mandatory = $true)][long]$ExpiresOn,
         [Parameter(Mandatory = $true)][hashtable]$Paths,
+        [bool]$Snapshot = $true,
         [int]$TimeoutSeconds = 30
     )
 
@@ -1227,11 +1360,13 @@ function Start-DeployOperation {
         Root = [string]$plan.root
         Target = @{ id = [string]$plan.target.id; name = [string]$plan.target.name }
         ItemTypes = @($plan.itemTypes)
-        Items = @($plan.items | ForEach-Object { @{ type = $_.type; name = $_.name; folder = $_.folder; selected = $_.selected; action = $_.action } })
+        Items = @($plan.items | ForEach-Object { @{ type = $_.type; name = $_.name; folder = $_.folder; selected = $_.selected; action = $_.action; existingId = $_.existingId } })
         Manifest = @($Stored.Manifest | ForEach-Object { @{ path = $_.path; hash = $_.hash } })
         Replacements = @($plan.replacements | ForEach-Object { @{ kind = $_.kind; label = $_.label; from = $_.from; to = $_.to } })
         PythonPath = $PythonPath
         CheckOnly = $CheckOnly
+        Snapshot = $Snapshot
+        SnapshotRoot = [string]$Paths.SnapshotRoot
     }
     $operationId = [Guid]::NewGuid().ToString("N")
     $payloadDir = if ($Paths.PayloadDir) { [string]$Paths.PayloadDir } else { [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "PowerBIControlPanel-deploy") }

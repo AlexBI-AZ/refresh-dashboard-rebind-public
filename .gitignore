@@ -9,6 +9,11 @@ refresh-runs/
 deploy-status.json
 deploy-promotion-status.json
 deploy.lock
+download-status.json
+download.lock
+compare-status.json
+compare-result.json
+compare.lock
 _rebind-worker.ps1
 rebind.lock
 *.rebind-tmp

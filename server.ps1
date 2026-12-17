@@ -86,6 +86,30 @@ $deployPaths = @{
     LockFile = Join-Path $scriptDir "deploy.lock"
     RunnerPath = Join-Path $scriptDir "runtime\Invoke-DeployRun.ps1"
     ErrorLogPath = Join-Path $logsDir "deploy-worker-errors.log"
+    # Copies of the published items that a Deploy overwrites (Save-DeploySnapshot).
+    SnapshotRoot = Join-Path $env:LOCALAPPDATA "PowerBIControlPanel\deploy-snapshots"
+}
+# Download PBIP: saves a published report or semantic model as a PBIP project. Each
+# download runs runtime\Invoke-DownloadRun.ps1 in its own process with its own lock, so it
+# never waits for a Deploy.
+. (Join-Path $scriptDir "runtime\pbip-download.ps1")
+$downloadPaths = @{
+    StatusFile = Join-Path $scriptDir "download-status.json"
+    LockFile = Join-Path $scriptDir "download.lock"
+    RunnerPath = Join-Path $scriptDir "runtime\Invoke-DownloadRun.ps1"
+    ErrorLogPath = Join-Path $logsDir "download-worker-errors.log"
+}
+# Compare: compares a report, semantic model or dataflow between two workspaces. Only reads
+# from the service. Runs runtime\Invoke-CompareRun.ps1 in its own process with its own lock;
+# the downloaded definitions go to a temporary folder that the worker deletes, and only the
+# latest result is kept (compare-result.json, replaced by the next comparison).
+. (Join-Path $scriptDir "runtime\definition-compare.ps1")
+$comparePaths = @{
+    StatusFile = Join-Path $scriptDir "compare-status.json"
+    ResultFile = Join-Path $scriptDir "compare-result.json"
+    LockFile = Join-Path $scriptDir "compare.lock"
+    RunnerPath = Join-Path $scriptDir "runtime\Invoke-CompareRun.ps1"
+    ErrorLogPath = Join-Path $logsDir "compare-worker-errors.log"
 }
 $global:deployPlan = $null
 $global:deployPythonInfo = $null
@@ -1049,6 +1073,16 @@ try {
 } catch {
     Write-Host "Deploy status could not be checked: $(Get-RebindSafeText $_.Exception.Message)" -ForegroundColor Yellow
 }
+try {
+    if ((Initialize-PbipDownloadStatus -Paths $downloadPaths) -eq "Interrupted") { Write-Host "The previous download stopped before finishing; it is marked as interrupted." -ForegroundColor Yellow }
+} catch {
+    Write-Host "Download status could not be checked: $(Get-RebindSafeText $_.Exception.Message)" -ForegroundColor Yellow
+}
+try {
+    if ((Initialize-CompareStatus -Paths $comparePaths) -eq "Interrupted") { Write-Host "The previous comparison stopped before finishing; it is marked as interrupted." -ForegroundColor Yellow }
+} catch {
+    Write-Host "Compare status could not be checked: $(Get-RebindSafeText $_.Exception.Message)" -ForegroundColor Yellow
+}
 if (-not (Test-Path -LiteralPath $partitionRefreshStatusFile)) {
     @{ running = $false; requestId = ""; status = ""; extendedStatus = ""; logs = @(); partitions = @() } |
         ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $partitionRefreshStatusFile
@@ -1519,11 +1553,33 @@ while ($listener.IsListening) {
             "^/api/pick-folder$" {
                 try {
                     Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+                    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
                     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-                    $dialog.Description = "Select the PBIP report folder"
-                    $dialog.ShowNewFolderButton = $false
-                    $dialog.RootFolder = [Environment+SpecialFolder]::MyComputer
-                    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                    $owner = $null
+                    if ([string]$request.QueryString["purpose"] -eq "download") {
+                        # Download PBIP creates a project folder inside the one chosen here. The
+                        # server console is minimized, so a topmost owner keeps the dialog in
+                        # front of the panel window. The server waits while it is open.
+                        $dialog.Description = "Choose the folder to save the PBIP project in. A subfolder named after the report is created."
+                        $dialog.ShowNewFolderButton = $true
+                        $start = ([string]$request.QueryString["start"]).Trim()
+                        if ($start -and [System.IO.Path]::IsPathRooted($start) -and [System.IO.Directory]::Exists($start)) { $dialog.SelectedPath = $start }
+                        $owner = New-Object System.Windows.Forms.Form
+                        $owner.TopMost = $true
+                        $owner.ShowInTaskbar = $false
+                        $owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+                        $owner.Size = New-Object System.Drawing.Size(1, 1)
+                        $owner.Opacity = 0
+                        $owner.Show()
+                        $owner.Activate()
+                    } else {
+                        $dialog.Description = "Select the PBIP report folder"
+                        $dialog.ShowNewFolderButton = $false
+                    }
+                    if (-not $dialog.SelectedPath) { $dialog.RootFolder = [Environment+SpecialFolder]::MyComputer }
+                    $picked = if ($owner) { $dialog.ShowDialog($owner) } else { $dialog.ShowDialog() }
+                    if ($owner) { $owner.Close(); $owner.Dispose() }
+                    if ($picked -eq [System.Windows.Forms.DialogResult]::OK) {
                         Send-Json $response @{ path = $dialog.SelectedPath }
                     } else {
                         Send-Json $response @{ path = $null }
@@ -1649,7 +1705,7 @@ while ($listener.IsListening) {
                 } catch {
                     $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = (Get-RebindSafeText $_.Exception.Message 500) }; continue
                 }
-                $runResult = Start-DeployOperation -Stored $global:deployPlan -CheckOnly ($body.checkOnly -eq $true) -PythonPath $global:deployPythonInfo.pythonPath -Token $fabricToken.Token -ExpiresOn $fabricToken.ExpiresOn -Paths $deployPaths
+                $runResult = Start-DeployOperation -Stored $global:deployPlan -CheckOnly ($body.checkOnly -eq $true) -Snapshot ($body.snapshot -ne $false) -PythonPath $global:deployPythonInfo.pythonPath -Token $fabricToken.Token -ExpiresOn $fabricToken.ExpiresOn -Paths $deployPaths
                 $fabricToken = $null
                 # A real deployment uses the plan up; a Check leaves it for the Deploy that follows.
                 if ($runResult.StatusCode -eq 200 -and $body.checkOnly -ne $true) { $global:deployPlan = $null }
@@ -1661,6 +1717,100 @@ while ($listener.IsListening) {
                 $statusResult = Get-DeployStatusResponse -Paths $deployPaths
                 $response.StatusCode = $statusResult.StatusCode
                 Send-Json $response $statusResult.Body
+            }
+            "^/api/download/start$" {
+                if ($method -ne "POST") { $response.StatusCode = 405; Send-Json $response @{ ok = $false; error = "Method not allowed" }; continue }
+                $bodyText = Read-RebindRequestText -Stream $request.InputStream -DeclaredLength $request.ContentLength64
+                if (-not $bodyText.Ok) { $response.StatusCode = $bodyText.StatusCode; Send-Json $response @{ ok = $false; error = $bodyText.Error }; continue }
+                $body = $null
+                try { $body = ConvertFrom-Json -InputObject $bodyText.Text -ErrorAction Stop } catch { $body = $null }
+                $downloadRequest = Get-PbipDownloadRequest $body
+                if (-not $downloadRequest.Ok) { $response.StatusCode = 400; Send-Json $response @{ ok = $false; error = $downloadRequest.Error }; continue }
+                if (Test-RebindLockHeld -Path $downloadPaths.LockFile) { $response.StatusCode = 409; Send-Json $response @{ ok = $false; error = "A download is already running" }; continue }
+                try { $downloadToken = Get-Token } catch {
+                    $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = "Sign in first: the download reads the item from Power BI." }; continue
+                }
+                try {
+                    Initialize-RefreshCatalog -Token $downloadToken
+                    $resolved = Resolve-PbipDownloadItem -Request $downloadRequest
+                } catch {
+                    $downloadToken = $null
+                    if (Test-RefreshAuthorizationError $_) { $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = "Power BI rejected the sign-in. Sign in again." }; continue }
+                    $response.StatusCode = 502; Send-Json $response @{ ok = $false; error = "Power BI lookup failed: $(Get-RefreshShortError $_)" }; continue
+                }
+                $downloadToken = $null
+                if (-not $resolved.Ok) { $response.StatusCode = $resolved.StatusCode; Send-Json $response @{ ok = $false; error = $resolved.Error }; continue }
+                try {
+                    $fabricToken = Get-DeployFabricToken -Context $global:authContext
+                } catch {
+                    $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = (Get-RebindSafeText $_.Exception.Message 500) }; continue
+                }
+                $downloadResult = Start-PbipDownloadOperation -Payload $resolved.Payload -Token $fabricToken.Token -Paths $downloadPaths
+                $fabricToken = $null
+                $response.StatusCode = $downloadResult.StatusCode
+                Send-Json $response $downloadResult.Body
+            }
+            "^/api/download/status$" {
+                if ($method -ne "GET") { $response.StatusCode = 405; Send-Json $response @{ ok = $false; error = "Method not allowed" }; continue }
+                $statusResult = Get-PbipDownloadStatusResponse -Paths $downloadPaths
+                $response.StatusCode = $statusResult.StatusCode
+                Send-Json $response $statusResult.Body
+            }
+            "^/api/compare/start$" {
+                if ($method -ne "POST") { $response.StatusCode = 405; Send-Json $response @{ ok = $false; error = "Method not allowed" }; continue }
+                $bodyText = Read-RebindRequestText -Stream $request.InputStream -DeclaredLength $request.ContentLength64
+                if (-not $bodyText.Ok) { $response.StatusCode = $bodyText.StatusCode; Send-Json $response @{ ok = $false; error = $bodyText.Error }; continue }
+                $body = $null
+                try { $body = ConvertFrom-Json -InputObject $bodyText.Text -ErrorAction Stop } catch { $body = $null }
+                $compareRequest = Get-CompareRequest $body
+                if (-not $compareRequest.Ok) { $response.StatusCode = 400; Send-Json $response @{ ok = $false; error = $compareRequest.Error }; continue }
+                if (Test-RebindLockHeld -Path $comparePaths.LockFile) { $response.StatusCode = 409; Send-Json $response @{ ok = $false; error = "A comparison is already running" }; continue }
+                try { $compareToken = Get-Token } catch {
+                    $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = "Sign in first: the comparison reads both items from Power BI." }; continue
+                }
+                try {
+                    Initialize-RefreshCatalog -Token $compareToken
+                    $resolved = Resolve-CompareItems -Request $compareRequest
+                } catch {
+                    $compareToken = $null
+                    if (Test-RefreshAuthorizationError $_) { $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = "Power BI rejected the sign-in. Sign in again." }; continue }
+                    $response.StatusCode = 502; Send-Json $response @{ ok = $false; error = "Power BI lookup failed: $(Get-RefreshShortError $_)" }; continue
+                }
+                if (-not $resolved.Ok) { $compareToken = $null; $response.StatusCode = $resolved.StatusCode; Send-Json $response @{ ok = $false; error = $resolved.Error }; continue }
+                $fabricToken = $null
+                if ($compareRequest.ItemType -ne "Dataflow") {
+                    try {
+                        $fabricToken = Get-DeployFabricToken -Context $global:authContext
+                    } catch {
+                        $compareToken = $null
+                        $response.StatusCode = 401; Send-Json $response @{ ok = $false; error = (Get-RebindSafeText $_.Exception.Message 500) }; continue
+                    }
+                }
+                $fabricText = if ($fabricToken) { [string]$fabricToken.Token } else { "" }
+                $compareResult = Start-CompareOperation -Payload $resolved.Payload -FabricToken $fabricText -PowerBiToken $compareToken -Paths $comparePaths
+                $fabricToken = $null
+                $fabricText = $null
+                $compareToken = $null
+                $response.StatusCode = $compareResult.StatusCode
+                Send-Json $response $compareResult.Body
+            }
+            "^/api/compare/status$" {
+                if ($method -ne "GET") { $response.StatusCode = 405; Send-Json $response @{ ok = $false; error = "Method not allowed" }; continue }
+                $statusResult = Get-CompareStatusResponse -Paths $comparePaths
+                $response.StatusCode = $statusResult.StatusCode
+                Send-Json $response $statusResult.Body
+            }
+            "^/api/compare/result$" {
+                if ($method -ne "GET") { $response.StatusCode = 405; Send-Json $response @{ ok = $false; error = "Method not allowed" }; continue }
+                $compareText = Get-CompareResultText -Paths $comparePaths -OperationId ([string]$request.QueryString["operationId"])
+                $response.StatusCode = $compareText.StatusCode
+                if ($compareText.StatusCode -ne 200) { Send-Json $response @{ ok = $false; error = $compareText.Error }; continue }
+                # The worker wrote this file as JSON; it is sent as it is rather than parsed
+                # and serialised again (Send-Json would cut it at depth 10).
+                $buffer = [System.Text.Encoding]::UTF8.GetBytes($compareText.Text)
+                $response.ContentType = "application/json; charset=utf-8"
+                $response.ContentLength64 = $buffer.Length
+                $response.OutputStream.Write($buffer, 0, $buffer.Length)
             }
             "^/api/deploy/promotion/(options|reports|preview|diff|confirm|status|recover)$" {
                 $action = $Matches[1]

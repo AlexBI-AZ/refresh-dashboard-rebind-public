@@ -231,20 +231,46 @@ function Test-RebindTargetPath {
     return -not (("\" + $RelativePath.Replace('/', '\')) -match '\\\.pbi\\')
 }
 
+function Test-ManualRebindProjectFile {
+    param([string]$RelativePath)
+
+    $parts = $RelativePath -split '[/\\]'
+    if ($parts.Count -lt 2 -or $RelativePath.Contains(':') -or $parts -contains '' -or $parts -contains '.' -or $parts -contains '..' -or $parts -contains '.pbi') {
+        return $false
+    }
+    if ($parts[0] -like '*.SemanticModel') {
+        return $parts.Count -ge 3 -and $parts[1] -eq 'definition' -and $parts[-1] -like '*.tmdl'
+    }
+    if ($parts[0] -notlike '*.Report') { return $false }
+
+    $reportPath = $parts[1..($parts.Count - 1)] -join '/'
+    # Match the PBIR file names and paths so extra JSON inside the report is ignored too.
+    return ($reportPath -match '^(report\.json|definition/(report|reportExtensions|version)\.json)$' -or
+        $reportPath -match '^definition/(bookmarks/(bookmarks|[^/]+\.bookmark)|pages/pages)\.json$' -or
+        $reportPath -match '^definition/pages/[^/]+/(page|visuals/[^/]+/(visual|mobile))\.json$')
+}
+
 function Get-RebindTargetFiles {
-    # Literal, recursive enumeration. Folders that cannot be listed are returned as
-    # errors instead of being skipped silently.
+    # Examine the artifact folders immediately under the selected project, plus
+    # their definitions. Other projects and directories are outside this scan.
     param([Parameter(Mandatory = $true)][string]$Root)
 
     $enumErrors = @()
-    $items = @(Get-ChildItem -LiteralPath $Root -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable enumErrors)
-    $files = @()
-    foreach ($item in $items) {
-        $relative = Get-RebindRelativePath -Root $Root -FullName $item.FullName
-        if (Test-RebindTargetPath $relative) {
-            $files += [pscustomobject]@{ FullName = $item.FullName; RelativePath = $relative }
+    $artifacts = @(Get-ChildItem -LiteralPath $Root -Directory -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +enumErrors |
+        Where-Object { $_.Name -like '*.Report' -or $_.Name -like '*.SemanticModel' })
+    $files = @(foreach ($artifact in $artifacts) {
+        $items = @(Get-ChildItem -LiteralPath $artifact.FullName -File -Filter 'report.json' -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +enumErrors)
+        $definition = Get-ChildItem -LiteralPath $artifact.FullName -Directory -Filter 'definition' -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +enumErrors
+        if ($definition) {
+            $items += @(Get-ChildItem -LiteralPath $definition.FullName -Recurse -File -Attributes !ReparsePoint -ErrorAction SilentlyContinue -ErrorVariable +enumErrors)
         }
-    }
+        foreach ($item in $items) {
+            $relative = Get-RebindRelativePath -Root $Root -FullName $item.FullName
+            if (Test-ManualRebindProjectFile $relative) {
+                [pscustomobject]@{ FullName = $item.FullName; RelativePath = $relative }
+            }
+        }
+    })
     $errors = @()
     foreach ($enumError in @($enumErrors)) {
         $target = if ($enumError.TargetObject) { Get-RebindRelativePath -Root $Root -FullName ([string]$enumError.TargetObject) } else { "" }
@@ -728,16 +754,6 @@ function Invoke-RebindScan {
         }
     }
 
-    Add-RebindLog $Writer "---"
-    Add-RebindLog $Writer "Ambiguity check..."
-    foreach ($entry in $scanMappings) {
-        foreach ($occurrence in $entry.occurrences) {
-            if ([System.IO.Path]::GetExtension($occurrence.file) -eq ".json" -and $occurrence.file -notmatch 'Report') {
-                Add-RebindLog $Writer "  WARN: $($entry.oldGuid.Substring(0, 8))... in non-Report JSON: $($occurrence.file)"
-                [void]$entry.ambiguous.Add([ordered]@{ file = $occurrence.file; reason = "Non-report JSON file" })
-            }
-        }
-    }
     foreach ($item in $unreadable) {
         Add-RebindLog $Writer "  WARN: could not inspect $($item.file): $($item.reason)"
     }
@@ -796,6 +812,10 @@ function Invoke-RebindVerify {
 
     foreach ($entry in @($Manifest)) {
         $relative = [string]$entry.file
+        if (-not (Test-ManualRebindProjectFile $relative)) {
+            [void]$problems.Add([ordered]@{ file = $relative; reason = "Reviewed file is outside the PBIP definitions" })
+            continue
+        }
         $checked[$relative.ToLowerInvariant()] = $true
         $full = Join-RebindPath $Root $relative
         if (-not [System.IO.File]::Exists($full)) {
@@ -882,6 +902,10 @@ function Invoke-RebindApply {
 
     foreach ($entry in @($Manifest)) {
         $relative = [string]$entry.file
+        if (-not (Test-ManualRebindProjectFile $relative)) {
+            [void]$problems.Add([ordered]@{ file = $relative; reason = "Scope changed since Scan. Run Scan again" })
+            continue
+        }
         $full = Join-RebindPath $Root $relative
         if (-not [System.IO.File]::Exists($full)) {
             [void]$problems.Add([ordered]@{ file = $relative; reason = "Missing since Scan" })

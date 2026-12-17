@@ -71,10 +71,10 @@ Scan is a read-only operation.
 
 It must:
 
-1. Recursively inspect `.tmdl` and `.json` files under the selected PBIP folder.
-2. Exclude `.pbi` cache content and generated cache files.
+1. Inspect TMDL files under the `definition` directory of each top-level `.SemanticModel` folder.
+2. Inspect standard PBIR JSON definition files and the PBIR-Legacy `report.json` in top-level `.Report` folders. Skip `.pbi` caches and files outside those definitions.
 3. Match GUIDs case-insensitively.
-4. Record each mapping's occurrence count, affected files, line context, and ambiguity warnings.
+4. Record each mapping's occurrence count, affected files, and line context.
 5. Detect when a proposed new GUID already exists in the project.
 6. Store a signature of the scanned path and normalized mappings.
 7. Preserve the existing technical log and complete all final log entries before marking Scan complete.
@@ -119,7 +119,7 @@ If the user edits the folder path, mapping type, old GUID, or new GUID after Sca
 
 Apply must:
 
-1. Replace old GUIDs case-insensitively in the targeted `.tmdl` and `.json` files.
+1. Replace old GUIDs case-insensitively in the reviewed definition files. Require a new Scan if the reviewed list includes files outside the current definition scope.
 2. Prevent concurrent Scan or Apply workers from sharing and overwriting the same worker/status files.
 3. Pass worker parameters through encoded structured data rather than interpolating user-controlled paths into executable PowerShell source.
 4. Count replacements by mapping and file.

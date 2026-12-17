@@ -57,10 +57,10 @@ function New-Fixture {
     $model = "table Sales`r`n  source = PowerPlatform.Dataflows([workspaceId=`"$OLD_WS`"])`r`n  // $OLD_WS and $($OLD_WS.ToUpperInvariant())`r`n  dataflowId = `"$OLD_DF`"`r`n  note = `"$OLD_WS`"`r`n"
     Write-Bytes (Join-Path $dir "Sample.SemanticModel\definition\tables\Sales.tmdl") ($utf8.GetBytes($model))
     $report = "{`"datasetReference`":{`"workspace`":`"$OLD_WS`"},`"label`":`"Prodazhi`"}"
-    Write-Bytes (Join-Path $dir "Sample.Report\definition.json") ($utf8Bom.GetPreamble() + $utf8Bom.GetBytes($report))
+    Write-Bytes (Join-Path $dir "Sample.Report\report.json") ($utf8Bom.GetPreamble() + $utf8Bom.GetBytes($report))
     $pages = "{`"workspace`":`"$OLD_WS`",`"other`":`"$OLD_DF`"}"
-    Write-Bytes (Join-Path $dir "Sample.Report\pages [1]\page.json") ($utf16.GetPreamble() + $utf16.GetBytes($pages))
-    Write-Bytes (Join-Path $dir "Sample.Report\untouched.json") ($utf8.GetBytes('{"a":1}'))
+    Write-Bytes (Join-Path $dir "Sample.Report\definition\pages\page [1]\page.json") ($utf16.GetPreamble() + $utf16.GetBytes($pages))
+    Write-Bytes (Join-Path $dir "Sample.Report\definition\version.json") ($utf8.GetBytes('{"version":"2.0.0"}'))
     Write-Bytes (Join-Path $dir "Sample.SemanticModel\.pbi\cache.json") ($utf8.GetBytes("{`"w`":`"$OLD_WS`"}"))
     return $dir
 }
@@ -194,6 +194,18 @@ try {
     # 3. Scan, then Apply through real worker processes
     # ============================================================
     $fixture = New-Fixture "PBIP Sales [prod copy]"
+    $outsideDefinitions = @(
+        "settings.json", "docs\settings.json", "docs\workbook.xlsx", "docs\notes.docx",
+        "archive\Other.Report\report.json", "Sample.Report\definition\settings.json",
+        "Sample.Report\definition\pages\page [1]\notes.json", "Sample.Report\StaticResources\RegisteredResources\theme.json",
+        "Sample.SemanticModel\definition\settings.json", "Sample.SemanticModel\TMDLScripts\Draft.tmdl"
+    )
+    $outsideHashes = @{}
+    foreach ($file in $outsideDefinitions) {
+        $filePath = Join-Path $fixture $file
+        Write-Bytes $filePath ([System.Text.Encoding]::UTF8.GetBytes("{`"guid`":`"$OLD_WS`"}"))
+        $outsideHashes[$file] = Get-FileHashText $filePath
+    }
     $paths = New-Paths "e2e"
     $body = [pscustomobject]@{ ReportPath = $fixture; Mappings = $mappingBody }
     $start = Start-RebindOperation -Mode Scan -Body $body -Paths $paths
@@ -202,6 +214,7 @@ try {
     Check ($scan.phase -eq "scan_done" -and -not $scan.running) "Scan finishes as scan_done"
     $manifest = @($scan.scanResults.manifest)
     Check ($manifest.Count -eq 3) "Manifest lists the three files with old GUIDs (cache and clean files excluded)"
+    Check ($scan.scanResults.targetFileCount -eq 4) "Scan inspects only the four report and model definition files"
     $encodings = ($manifest | ForEach-Object { $_.encoding } | Sort-Object) -join ","
     Check ($encodings -eq "utf-16le,utf-8,utf-8-bom") "Manifest records each file's encoding ($encodings)"
     $wsScan = @($scan.scanResults.mappings) | Where-Object { $_.oldGuid -eq $OLD_WS }
@@ -222,17 +235,30 @@ try {
     $tmdlBytes = [System.IO.File]::ReadAllBytes((Join-Path $fixture "Sample.SemanticModel\definition\tables\Sales.tmdl"))
     $tmdlText = [System.Text.Encoding]::UTF8.GetString($tmdlBytes)
     Check ($tmdlBytes[0] -ne 0xEF -and $tmdlText -notmatch $OLD_WS -and $tmdlText -match "`r`n" -and ([regex]::Matches($tmdlText, $NEW_WS)).Count -eq 4) "UTF-8 file stays without BOM, keeps CRLF, all matches replaced"
-    $reportBytes = [System.IO.File]::ReadAllBytes((Join-Path $fixture "Sample.Report\definition.json"))
+    $reportBytes = [System.IO.File]::ReadAllBytes((Join-Path $fixture "Sample.Report\report.json"))
     Check ($reportBytes[0] -eq 0xEF -and $reportBytes[1] -eq 0xBB -and $reportBytes[2] -eq 0xBF) "UTF-8 BOM is preserved"
-    $pageBytes = [System.IO.File]::ReadAllBytes((Join-Path $fixture "Sample.Report\pages [1]\page.json"))
+    $pageBytes = [System.IO.File]::ReadAllBytes((Join-Path $fixture "Sample.Report\definition\pages\page [1]\page.json"))
     $pageText = (New-Object System.Text.UnicodeEncoding($false, $true)).GetString($pageBytes, 2, $pageBytes.Length - 2)
     Check ($pageBytes[0] -eq 0xFF -and $pageBytes[1] -eq 0xFE -and $pageText -match $NEW_WS -and $pageText -match $NEW_DF) "UTF-16 file in a bracketed folder is rewritten as UTF-16 with BOM"
     Check (([System.IO.File]::ReadAllText((Join-Path $fixture "Sample.SemanticModel\.pbi\cache.json"))) -match $OLD_WS) "Files under .pbi are not touched"
+    foreach ($file in $outsideDefinitions) {
+        Check ((Get-FileHashText (Join-Path $fixture $file)) -eq $outsideHashes[$file]) "Apply leaves $file byte-identical"
+    }
     Check ((Start-RebindOperation -Mode Apply -Body $applyBody -Paths $paths).StatusCode -eq 409) "A consumed Scan cannot be applied twice"
 
     # ============================================================
     # 4. Changes between Scan and Apply (extracted logic, disposable files)
     # ============================================================
+    $fixture = New-Fixture "scan from before scope change"
+    $scanResult = Invoke-RebindScan -Root $fixture -Mappings $mappings
+    $unrelatedPath = Join-Path $fixture "settings.json"
+    Write-Bytes $unrelatedPath ([System.Text.Encoding]::UTF8.GetBytes("{`"guid`":`"$OLD_WS`"}"))
+    $unrelatedHash = Get-FileHashText $unrelatedPath
+    $oldManifest = @($scanResult.manifest) + @(@{ file = "settings.json"; hash = $unrelatedHash })
+    $result = Invoke-RebindApply -Root $fixture -Mappings $mappings -Manifest $oldManifest
+    Check (-not $result.ok -and @($result.filesChanged).Count -eq 0 -and $result.problems[0].reason -like '*Run Scan again*') "A Scan from before the scope change is refused before any write"
+    Check ((Get-FileHashText $unrelatedPath) -eq $unrelatedHash) "An out-of-scope file in the old Scan is left byte-identical"
+
     $fixture = New-Fixture "changed after scan"
     $scanResult = Invoke-RebindScan -Root $fixture -Mappings $mappings
     $tmdl = Join-Path $fixture "Sample.SemanticModel\definition\tables\Sales.tmdl"
@@ -247,22 +273,23 @@ try {
 
     $fixture = New-Fixture "missing after scan"
     $scanResult = Invoke-RebindScan -Root $fixture -Mappings $mappings
-    Remove-Item -LiteralPath (Join-Path $fixture "Sample.Report\definition.json")
+    Remove-Item -LiteralPath (Join-Path $fixture "Sample.Report\report.json")
     $result = Invoke-RebindApply -Root $fixture -Mappings $mappings -Manifest $scanResult.manifest
     Check (-not $result.ok -and @($result.problems | Where-Object { $_.reason -eq "Missing since Scan" }).Count -eq 1 -and @($result.filesChanged).Count -eq 0) "A reviewed file that disappeared is named and nothing is written"
     Check (-not $result.verification.ok -and @($result.verification.problems | Where-Object { $_.reason -like "Reviewed file is missing*" }).Count -eq 1) "Verification fails on the missing reviewed file"
 
     $fixture = New-Fixture "added after scan"
     $scanResult = Invoke-RebindScan -Root $fixture -Mappings $mappings
-    Write-Bytes (Join-Path $fixture "Sample.Report\late [new].json") ([System.Text.Encoding]::UTF8.GetBytes("{`"w`":`"$OLD_WS`"}"))
+    $addedVisual = "Sample.Report\definition\pages\page [1]\visuals\late [new]\visual.json"
+    Write-Bytes (Join-Path $fixture $addedVisual) ([System.Text.Encoding]::UTF8.GetBytes("{`"w`":`"$OLD_WS`"}"))
     $result = Invoke-RebindApply -Root $fixture -Mappings $mappings -Manifest $scanResult.manifest
     Check (@($result.filesChanged).Count -eq 3 -and -not $result.ok) "A file added after Scan is not rewritten, and Apply does not report success"
-    Check (@($result.verification.oldGuidsRemaining[$OLD_WS] | Where-Object { $_.file -eq "Sample.Report\late [new].json" }).Count -eq 1) "The added file's old-GUID line is reported"
+    Check (@($result.verification.oldGuidsRemaining[$OLD_WS] | Where-Object { $_.file -eq $addedVisual }).Count -eq 1) "The added file's old-GUID line is reported"
 
     $fixture = New-Fixture "unreadable at scan"
-    Write-Bytes (Join-Path $fixture "Sample.Report\latin1.json") ([byte[]](0x7B, 0x22, 0xE9, 0x22, 0x7D))
+    Write-Bytes (Join-Path $fixture "Sample.Report\definition\report.json") ([byte[]](0x7B, 0x22, 0xE9, 0x22, 0x7D))
     $scanResult = Invoke-RebindScan -Root $fixture -Mappings $mappings
-    Check (@($scanResult.unreadableFiles | Where-Object { $_.file -like "*latin1.json" }).Count -eq 1) "A file in an unsupported encoding is listed as not inspected"
+    Check (@($scanResult.unreadableFiles | Where-Object { $_.file -eq "Sample.Report\definition\report.json" }).Count -eq 1) "A file in an unsupported encoding is listed as not inspected"
     $paths = New-Paths "unreadable"
     $start = Start-RebindOperation -Mode Scan -Body ([pscustomobject]@{ ReportPath = $fixture; Mappings = $mappingBody }) -Paths $paths
     $scan = Wait-Terminal $paths $start.Body.operationId
